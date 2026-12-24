@@ -82,12 +82,12 @@ func writeIndex(lib *Library, rebuild bool) error {
 		return err
 	}
 	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-		return fail("INVALID_PATH", "索引目录无效 %s", dir)
+		return fail("INVALID_PATH", "Invalid index folder %s.", "索引目录无效 %s", dir)
 	}
 	dest := filepath.Join(dir, indexName)
 	if st, err := os.Lstat(dest); err == nil {
 		if !st.Mode().IsRegular() {
-			return fail("INVALID_PATH", "索引文件无效 %s", dest)
+			return fail("INVALID_PATH", "Invalid index file %s.", "索引文件无效 %s", dest)
 		}
 		if !rebuild && currentSnapshot(dest, digest) {
 			return nil

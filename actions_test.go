@@ -227,7 +227,7 @@ func TestActionReadOnly(t *testing.T) {
 	defer os.Chmod(dir, 0755)
 	res, err := Fork(root, "034", r)
 	actionOK(t, err)
-	if !res.Created || res.Path != r.Target || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "来源") {
+	if !res.Created || res.Path != r.Target || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "source") {
 		t.Fatalf("partial success missing %+v", res)
 	}
 	if actionRead(t, filepath.Join(dir, name)) != actionRead(t, filepath.Join(dir, r.Target)) {

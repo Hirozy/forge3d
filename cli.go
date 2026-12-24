@@ -11,29 +11,34 @@ import (
 	"syscall"
 )
 
-const usage = `Forge3D · 本地 3MF 模型库
+const usage = `Forge3D · Local 3MF library
 
-用法  forge3d [--root 模型目录] <命令> [--json]
+Usage  forge3d [--root DIRECTORY] COMMAND [--json]
 
-  serve [--port 7331]                 本地网页，仅监听 127.0.0.1
-  mcp                                 启动 stdio MCP 服务
-  library scan [--dry-run]            建立或刷新索引，--dry-run 只预览
-  library rebuild                     重建可再生的索引
-  library import-org [--apply]        预览清单导入，--apply 确认写入
-  model list [--query 文本] [--category 分类] [--favorite]
-  model get 编号
-  model update 编号 --revision 摘要 [--name 名称] [--url 链接] [--author 作者]
-               [--category 分类] [--tags 逗号分隔] [--favorite=true|false]
-               [--notes 备注] [--cover 相对路径]
-  model prefer 编号 --revision 摘要 (--path 工作文件 | --clear)
-  model import --name 名称 [--url 链接] 原件.3mf [更多原件…]
-  file fork 编号 --source 相对路径 --target working/副本.3mf [--after none|open|reveal]
-  file open 编号 [--path 工作文件]       用 Bambu Studio 打开，省略时仅使用推荐文件
-  file reveal 编号 [--path 相对路径]     在 Finder 定位，省略时打开模型目录
+  serve [--port 7331]                 Serve the web app on 127.0.0.1
+  mcp                                 Run the MCP server over stdio
+  library scan [--dry-run]            Build or refresh the index. Use --dry-run to preview.
+  library rebuild                     Rebuild the index from disk
+  library import-org [--apply]        Preview the Org import. Use --apply to save.
+  model list [--query TEXT] [--category CATEGORY] [--favorite]
+  model get NUMBER
+  model update NUMBER --revision REVISION [--name NAME] [--url URL] [--author AUTHOR]
+               [--category CATEGORY] [--tags TAG,TAG] [--favorite=true|false]
+               [--notes TEXT] [--cover RELATIVE_PATH]
+  model prefer NUMBER --revision REVISION (--path WORKING_FILE | --clear)
+  model import --name NAME [--url URL] ORIGINAL.3mf [MORE_FILES...]
+  file fork NUMBER --source RELATIVE_PATH --target working/copy.3mf [--after none|open|reveal]
+  file open NUMBER [--path WORKING_FILE]   Open in Bambu Studio. Defaults to the preferred file.
+  file reveal NUMBER [--path RELATIVE_PATH]  Show in Finder. Defaults to the model folder.
 
-编号保留前导零。revision 取自 model get。
-serve 和 mcp 的默认工作目录为 ` + defaultDir + `，模型库可通过 --root 或配置文件另行指定。
+Keep leading zeros in model numbers. Get the current revision with model get.
+The default working directory for serve and mcp is ` + defaultDir + `.
+Use --root or the configuration file to select another library.
 `
+
+func argumentError(format string, args ...any) *AppError {
+	return &AppError{Code: "INVALID_ARGUMENT", Message: fmt.Sprintf(format, args...)}
+}
 
 func run(args []string, out io.Writer) error {
 	globals := flag.NewFlagSet("forge3d", flag.ContinueOnError)
@@ -41,7 +46,7 @@ func run(args []string, out io.Writer) error {
 	rootFlag := globals.String("root", "", "")
 	jsonMode := globals.Bool("json", false, "")
 	if err := globals.Parse(args); err != nil && err != flag.ErrHelp {
-		return fail("INVALID_ARGUMENT", "%v", err)
+		return argumentError("%v", err)
 	} else if err == flag.ErrHelp || globals.NArg() == 0 || globals.Arg(0) == "help" {
 		_, e := io.WriteString(out, usage)
 		return e
@@ -107,7 +112,7 @@ func run(args []string, out io.Writer) error {
 		fs.StringVar(&fork.Target, "target", "", "")
 		fs.StringVar(&fork.After, "after", "none", "")
 	default:
-		return fail("INVALID_ARGUMENT", "未知命令 %s，请查看 forge3d --help", command)
+		return argumentError("Unknown command %s. See forge3d --help.", command)
 	}
 	if needsNumber && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		n, args = args[0], args[1:]
@@ -121,13 +126,13 @@ func run(args []string, out io.Writer) error {
 		_, err = io.WriteString(out, usage)
 		return err
 	} else if err != nil {
-		return fail("INVALID_ARGUMENT", "%v", err)
+		return argumentError("%v", err)
 	}
 	if needsNumber && n == "" {
-		return fail("INVALID_ARGUMENT", "请指定模型编号，例如 034")
+		return argumentError("Specify a model number, for example 034.")
 	}
 	if fs.NArg() > 0 && command != "model import" {
-		return fail("INVALID_ARGUMENT", "未知参数 %s", fs.Arg(0))
+		return argumentError("Unexpected argument %s.", fs.Arg(0))
 	}
 	root, err := resolveRoot(*rootFlag)
 	if err != nil {
@@ -152,7 +157,7 @@ func run(args []string, out io.Writer) error {
 		result, err = Rebuild(root)
 	case "library import-org":
 		if apply && dry {
-			return fail("INVALID_ARGUMENT", "--dry-run 与 --apply 不能一起使用")
+			return argumentError("Choose either --dry-run or --apply.")
 		}
 		result, err = ImportOrg(root, !apply)
 	case "model list":
@@ -162,12 +167,12 @@ func run(args []string, out io.Writer) error {
 	case "model update", "model prefer":
 		if command == "model prefer" {
 			if clear == (path != "") {
-				return fail("INVALID_ARGUMENT", "请指定 --path 或 --clear")
+				return argumentError("Specify either --path or --clear.")
 			}
 			patch.Preferred = &path
 		}
 		if revision == "" {
-			return fail("INVALID_ARGUMENT", "请用 --revision 提供 model get 返回的摘要")
+			return argumentError("Pass the revision from model get with --revision.")
 		}
 		patch.Revision = revision
 		result, err = Update(root, n, patch)
@@ -202,7 +207,7 @@ func patchFlags(fs *flag.FlagSet, p *Patch) {
 	})
 	fs.BoolFunc("favorite", "", func(v string) error {
 		if v != "true" && v != "false" {
-			return fmt.Errorf("请使用 true 或 false")
+			return fmt.Errorf("expected true or false")
 		}
 		fav := v == "true"
 		p.Favorite = &fav

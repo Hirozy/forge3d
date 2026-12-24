@@ -281,17 +281,45 @@ nav a.active::after {
   font-size: 13px;
   color: #686f7a;
   gap: 7px;
+  white-space: nowrap;
 }
 .status.live svg {
   color: #278969;
 }
-.status span {
+.status .index-link {
   margin-left: 4px;
   color: var(--accent);
   font-weight: 550;
 }
 .status:hover {
   color: var(--accent);
+}
+.language {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 550;
+  font-size: 13px;
+  color: #59616e;
+  border-radius: 8px;
+  height: 34px;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+.language:hover {
+  background: #eceff3;
+  color: var(--text);
+}
+.language:focus-within {
+  box-shadow: var(--ring);
+}
+.language select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  height: 100%;
+  cursor: pointer;
 }
 .heading {
   gap: 16px;
@@ -1239,6 +1267,10 @@ dt {
   }
 }
 @media (max-width: 1150px) {
+  nav {
+    margin-left: 28px;
+    gap: 18px;
+  }
   .gallery:not(.compact) {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -1268,9 +1300,8 @@ dt {
   .wrap {
     width: 94%;
   }
-  nav {
-    margin-left: 30px;
-    gap: 18px;
+  .status:not(.live) .status-label {
+    display: none;
   }
   .top-tools {
     gap: 2px;
@@ -1321,8 +1352,13 @@ dt {
   .brand img {
     height: 29px;
   }
-  .status svg {
+  .status .status-label,
+  .status .index-link {
     display: none;
+  }
+  .status {
+    width: 30px;
+    height: 34px;
   }
   .top-inner {
     height: 62px;
@@ -1356,9 +1392,6 @@ dt {
     font-size: 12px;
     gap: 3px;
   }
-  .status span {
-    display: none;
-  }
   nav {
     order: 3;
     width: 100%;
@@ -1369,6 +1402,7 @@ dt {
   nav a {
     font-size: 13px;
     gap: 6px;
+    white-space: nowrap;
   }
   nav a svg {
     display: block;
@@ -1445,6 +1479,9 @@ dt {
   .counts {
     font-size: 11px;
     gap: 5px;
+  }
+  :lang(en) .gallery:not(.compact) .counts {
+    row-gap: 1px;
   }
   .counts svg {
     display: none;
@@ -1555,6 +1592,41 @@ dt {
   .stage > img,
   .stage video {
     height: 45dvh;
+  }
+}
+@media (max-width: 410px) {
+  .language {
+    gap: 3px;
+    padding: 0 3px;
+  }
+  .language svg:first-child,
+  .top-tools .vline {
+    display: none;
+  }
+  nav {
+    gap: 14px;
+  }
+  .toolbar .plain,
+  .filters .outline {
+    gap: 4px;
+    padding: 0 6px;
+  }
+  .sorter svg:first-child {
+    display: none;
+  }
+  .heading .primary {
+    padding: 0 10px;
+  }
+}
+@media (max-width: 360px) {
+  nav a svg,
+  .model-actions svg,
+  .filters svg:last-child {
+    display: none;
+  }
+  .sorter .plain,
+  .filters .outline {
+    font-size: 12px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

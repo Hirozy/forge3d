@@ -25,9 +25,9 @@ func asAppError(err error) *AppError {
 		return e
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		return fail("NOT_FOUND", "%v", err)
+		return fail("NOT_FOUND", "%v", "找不到文件或目录。%v", err)
 	}
-	return fail("IO_ERROR", "%v", err)
+	return fail("IO_ERROR", "%v", "读写失败。%v", err)
 }
 
 const defaultDir = "~/Forge3D"
@@ -59,7 +59,7 @@ func resolveRoot(value string) (string, error) {
 		}
 		var config struct{ Root string }
 		if err := yaml.Unmarshal(data, &config); err != nil {
-			return "", fail("INVALID_CONFIG", "%s %v", path, err)
+			return "", fail("INVALID_CONFIG", "Could not read configuration %s. %v", "无法读取配置文件 %s。%v", path, err)
 		}
 		value = config.Root
 		if value == "" {
@@ -134,7 +134,13 @@ func printResult(w io.Writer, data any, compact bool) error {
 		for _, warning := range l.Warnings {
 			fmt.Fprintln(w, "!", warning)
 		}
-		_, err := fmt.Fprintf(w, "%d 个模型，%d 个工程\n", len(l.Models), projects)
+		count := func(n int, noun string) string {
+			if n != 1 {
+				noun += "s"
+			}
+			return fmt.Sprintf("%d %s", n, noun)
+		}
+		_, err := fmt.Fprintf(w, "%s, %s\n", count(len(l.Models), "model"), count(projects, "project"))
 		return err
 	}
 	enc := json.NewEncoder(w)

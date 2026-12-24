@@ -18,14 +18,14 @@ import (
 func importSource(dir *os.Root, path string) error {
 	name := filepath.Base(path)
 	if !actionPath(name) || !strings.EqualFold(filepath.Ext(name), ".3mf") {
-		return fail("INVALID_PATH", "请选择 3MF 原件 %s", name)
+		return fail("INVALID_PATH", "Choose an original 3MF file. %s", "请选择 3MF 原件 %s", name)
 	}
 	st, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
 	if !st.Mode().IsRegular() {
-		return fail("INVALID_PATH", "原件必须是普通文件 %s", name)
+		return fail("INVALID_PATH", "The original must be a regular file. %s", "原件必须是普通文件 %s", name)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -34,16 +34,16 @@ func importSource(dir *os.Root, path string) error {
 	defer f.Close()
 	archive, err := zip.NewReader(f, st.Size())
 	if err != nil {
-		return fail("INVALID_FILE", "无法读取 3MF 文件 %s，请确认下载已完成", name)
+		return fail("INVALID_FILE", "Could not read %s. Check that the 3MF download is complete.", "无法读取 3MF 文件 %s，请确认下载已完成", name)
 	}
 	if !slices.ContainsFunc(archive.File, func(entry *zip.File) bool {
 		return strings.EqualFold(filepath.Ext(entry.Name), ".model")
 	}) {
-		return fail("INVALID_FILE", "文件 %s 缺少 3MF 模型数据", name)
+		return fail("INVALID_FILE", "The file %s contains no 3MF model data.", "文件 %s 缺少 3MF 模型数据", name)
 	}
 	err = copyChecked(f, dir, name, func() (os.FileInfo, error) { return os.Lstat(path) })
 	if errors.Is(err, os.ErrExist) {
-		return fail("TARGET_EXISTS", "存在同名原件 %s", name)
+		return fail("TARGET_EXISTS", "An original named %s already exists.", "存在同名原件 %s", name)
 	}
 	return err
 }
@@ -55,7 +55,7 @@ func nextNumber(lib *Library) (string, error) {
 		for _, s := range []string{prefix, m.Number} {
 			i, err := strconv.ParseUint(s, 10, 63)
 			if err != nil {
-				return "", fail("INVALID_METADATA", "无法分配编号，请检查 %s", m.Dir)
+				return "", fail("INVALID_METADATA", "Could not assign a model number. Check %s.", "无法分配编号，请检查 %s", m.Dir)
 			}
 			highest = max(highest, i)
 		}
@@ -66,7 +66,7 @@ func nextNumber(lib *Library) (string, error) {
 func ImportModel(root, name, link string, paths []string) (*Model, error) {
 	name = strings.TrimSpace(name)
 	if strings.Contains(name, "/") || !actionPath(name) || len(paths) == 0 {
-		return nil, fail("INVALID_ARGUMENT", "请填写有效的模型名称并选择至少一个 3MF 原件")
+		return nil, fail("INVALID_ARGUMENT", "Enter a valid model name and select at least one original 3MF file.", "请填写有效的模型名称并选择至少一个 3MF 原件")
 	}
 	if err := checkModelURL(link); err != nil {
 		return nil, err
@@ -122,7 +122,7 @@ func ImportModel(root, name, link string, paths []string) (*Model, error) {
 		return nil, err
 	}
 	if _, err := library.Lstat(m.Dir); err == nil {
-		return nil, fail("TARGET_EXISTS", "目录已存在 %s", m.Dir)
+		return nil, fail("TARGET_EXISTS", "A folder already exists at %s.", "目录已存在 %s", m.Dir)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -174,7 +174,7 @@ func ImportOrg(root string, dryRun bool) (*OrgReport, error) {
 	}
 	if !dryRun && len(report.Added) > 0 {
 		if _, err := Scan(root, Indexed(root)); err != nil {
-			return report, fail("REFRESH_FAILED", "清单已合并，索引待刷新。%v", err)
+			return report, fail("REFRESH_FAILED", "The Org list was merged. Refresh the index. %v", "清单已合并，索引待刷新。%v", err)
 		}
 	}
 	return report, nil

@@ -26,10 +26,10 @@ func registerTool[T any](s *mcp.Server, name, description string, fn func(T) (an
 func newMCP(root string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "forge3d", Version: "0.1.0"}, nil)
 	type scanArgs struct {
-		DryRun bool `json:"dry_run,omitempty" jsonschema:"true 只预览；false 建立或刷新本地索引"`
+		DryRun bool `json:"dry_run,omitempty" jsonschema:"Set to true to preview or false to build or refresh the local index."`
 	}
 	type modelArgs struct {
-		Number string `json:"number" jsonschema:"模型编号，保留前导零，例如 034"`
+		Number string `json:"number" jsonschema:"Model number, including leading zeros, for example 034."`
 	}
 	type updateArgs struct {
 		modelArgs
@@ -38,7 +38,7 @@ func newMCP(root string) *mcp.Server {
 	type preferArgs struct {
 		modelArgs
 		Revision string `json:"revision"`
-		Path     string `json:"path" jsonschema:"工作文件的相对路径，传空字符串清除推荐"`
+		Path     string `json:"path" jsonschema:"Relative working file path. Pass an empty string to clear the preference."`
 	}
 	type forkArgs struct {
 		modelArgs
@@ -48,28 +48,28 @@ func newMCP(root string) *mcp.Server {
 		modelArgs
 		Path string `json:"path,omitempty"`
 	}
-	registerTool(s, "scan_library", "重新扫描模型库。dry_run=true 时不写文件。", func(a scanArgs) (any, error) {
+	registerTool(s, "scan_library", "Scan the library. Set dry_run=true to preview without writing files.", func(a scanArgs) (any, error) {
 		return Scan(root, !a.DryRun)
 	})
-	registerTool(s, "search_models", "按名称、编号、作者或标签检索，可以按分类和收藏筛选。", func(q searchInput) (any, error) {
+	registerTool(s, "search_models", "Search by name, number, author, or tag. Filter by category or favorites.", func(q searchInput) (any, error) {
 		return search(root, q)
 	})
-	registerTool(s, "get_model", "返回模型详情、文件相对路径、来源、推荐文件和 revision。", func(a modelArgs) (any, error) {
+	registerTool(s, "get_model", "Get model details, relative file paths, sources, preferred file, and revision.", func(a modelArgs) (any, error) {
 		return details(root, a.Number)
 	})
-	registerTool(s, "update_model", "仅更新提供的字段，需要 get_model 的 revision。使用空字符串或空数组清空对应字段。", func(a updateArgs) (any, error) {
+	registerTool(s, "update_model", "Update only the supplied fields using the revision from get_model. Use empty strings or arrays to clear fields.", func(a updateArgs) (any, error) {
 		return Update(root, a.Number, a.Patch)
 	})
-	registerTool(s, "set_preferred_file", "设置或清除推荐工作文件，需要 get_model 的 revision。", func(a preferArgs) (any, error) {
+	registerTool(s, "set_preferred_file", "Set or clear the preferred working file using the revision from get_model.", func(a preferArgs) (any, error) {
 		return Update(root, a.Number, Patch{Revision: a.Revision, Preferred: &a.Path})
 	})
-	registerTool(s, "fork_file", "复制已保存的工程到 working/ 下的新路径，不覆盖文件。after 默认为 none，可选 open 或 reveal。created=true 时不可重复复制。", func(a forkArgs) (any, error) {
+	registerTool(s, "fork_file", "Copy a saved project to a new path in working/ without overwriting. The after action defaults to none and also accepts open or reveal. Do not retry when created=true.", func(a forkArgs) (any, error) {
 		return Fork(root, a.Number, a.ForkRequest)
 	})
-	registerTool(s, "open_file", "用 Bambu Studio 打开工作文件。省略 path 时仅尝试推荐文件。", func(a fileArgs) (any, error) {
+	registerTool(s, "open_file", "Open a working file in Bambu Studio. Omit path to open the preferred file only.", func(a fileArgs) (any, error) {
 		return launchResult(root, a.Number, a.Path, "open")
 	})
-	registerTool(s, "reveal_file", "在 Finder 中定位指定文件。省略 path 打开模型目录。", func(a fileArgs) (any, error) {
+	registerTool(s, "reveal_file", "Reveal a file in Finder. Omit path to open the model folder.", func(a fileArgs) (any, error) {
 		return launchResult(root, a.Number, a.Path, "reveal")
 	})
 	return s

@@ -3,7 +3,6 @@ package main
 import (
 	"archive/zip"
 	"encoding/xml"
-	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -84,7 +83,7 @@ func readProject(f *os.File, size int64) (projectInfo, error) {
 		}
 	}
 	if model == nil {
-		return info, errors.New("工程中缺少 .model 文件")
+		return info, fail("IO_ERROR", "The project has no .model file.", "工程中缺少 .model 文件")
 	}
 	r, err := model.Open()
 	if err != nil {
@@ -139,7 +138,7 @@ func readProjectXML(r io.Reader, info *projectInfo) {
 // have moved or replaced a file, directory, or symlink since the last poll.
 func openModelFile(root string, m *Model, f *File) (*os.File, error) {
 	if m == nil || f == nil || !modelDirPattern.MatchString(m.Dir) || fileGroup(f.Path) != f.Group || f.Group == "" {
-		return nil, fail("INVALID_PATH", "无效的文件路径")
+		return nil, fail("INVALID_PATH", "Invalid file path.", "无效的文件路径")
 	}
 	dir, err := modelDir(root, m)
 	if err != nil {
@@ -154,7 +153,7 @@ func openModelFile(root string, m *Model, f *File) (*os.File, error) {
 
 func OpenAsset(root string, m *Model, f *File) (*os.File, error) {
 	if f == nil || (f.Group != "image" && f.Group != "video") {
-		return nil, fail("INVALID_PATH", "请选择图片或视频附件")
+		return nil, fail("INVALID_PATH", "Choose an image or video attachment.", "请选择图片或视频附件")
 	}
 	return openModelFile(root, m, f)
 }
@@ -165,14 +164,14 @@ func readImageData(r io.Reader) ([]byte, string, error) {
 		return nil, "", err
 	}
 	if len(data) > maxImageBytes {
-		return nil, "", errors.New("预览图超过大小限制")
+		return nil, "", fail("IO_ERROR", "The preview exceeds the size limit.", "预览图超过大小限制")
 	}
 	mime := http.DetectContentType(data)
 	switch mime {
 	case "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp":
 		return data, mime, nil
 	}
-	return nil, "", errors.New("不支持的图片格式")
+	return nil, "", fail("IO_ERROR", "Unsupported image format.", "不支持的图片格式")
 }
 
 // Only covers fall back to another picture. An explicit photo or plate
@@ -207,7 +206,7 @@ func (a archiveImages) candidates(kind string, number int) []*zip.File {
 func Image(root string, m *Model, f *File, kind string, plate int) ([]byte, string, error) {
 	projectImage := kind == "cover" || kind == "plate" || kind == "picture"
 	if f == nil || !((kind == "asset" && f.Group == "image") || (projectImage && f.Project())) {
-		return nil, "", fail("INVALID_PATH", "不支持的预览类型")
+		return nil, "", fail("INVALID_PATH", "Unsupported preview type.", "不支持的预览类型")
 	}
 	src, err := openModelFile(root, m, f)
 	if err != nil {
@@ -223,7 +222,7 @@ func Image(root string, m *Model, f *File, kind string, plate int) ([]byte, stri
 	}
 	z, err := zip.NewReader(src, st.Size())
 	if err != nil {
-		return nil, "", fail("NOT_FOUND", "工程暂无预览图")
+		return nil, "", fail("NOT_FOUND", "No preview is available for this project.", "工程暂无预览图")
 	}
 	for _, entry := range archivePreviews(z).candidates(kind, plate) {
 		r, err := entry.Open()
@@ -236,5 +235,5 @@ func Image(root string, m *Model, f *File, kind string, plate int) ([]byte, stri
 			return data, mime, nil
 		}
 	}
-	return nil, "", fail("NOT_FOUND", "%s 无可用预览图", f.Path)
+	return nil, "", fail("NOT_FOUND", "No preview is available for %s.", "%s 无可用预览图", f.Path)
 }

@@ -1,6 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, nextTick } from 'vue'
-import { Boxes, Heart, History, Settings2, RefreshCw, Database, CircleAlert, Check, X } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, ref, nextTick, watch, watchEffect } from 'vue'
+import {
+  Boxes,
+  Heart,
+  History,
+  Settings2,
+  RefreshCw,
+  Database,
+  CircleAlert,
+  Check,
+  X,
+  Languages,
+  ChevronDown,
+} from 'lucide-vue-next'
+import { t, locale } from './i18n'
 import Gallery from './Gallery.vue'
 import Detail from './Detail.vue'
 import Dialogs from './Dialogs.vue'
@@ -21,19 +34,30 @@ import {
   type Model,
 } from './library'
 
-const pages = [
-  { label: '模型库', icon: Boxes, key: 'library' },
-  { label: '我的收藏', icon: Heart, key: 'favorites' },
-  { label: '最近打开', icon: History, key: 'recent' },
-]
+const pages = computed(() => [
+  { label: t('library'), icon: Boxes, key: 'library' },
+  { label: t('favorites'), icon: Heart, key: 'favorites' },
+  { label: t('recent'), icon: History, key: 'recent' },
+])
 const route = ref(location.hash)
-const page = computed(() => pages.find((p) => p.key === route.value.split('/')[0].slice(1)) ?? pages[0])
+const page = computed(
+  () => pages.value.find((p) => p.key === route.value.split('/')[0].slice(1)) ?? pages.value[0],
+)
 const selected = computed(() => {
   const key = route.value.split('/')[1]
   return (key && library.value.models.find((m) => encodeURIComponent(m.dir) === key)) || undefined
 })
 const ready = ref(false)
 const spinning = ref(false)
+watchEffect(() => {
+  document.documentElement.lang = locale.value
+  document.title = 'Forge3D · ' + page.value.label
+})
+watch(locale, () => {
+  // Errors and warnings returned by the API follow the request language.
+  error.value = toast.value = ''
+  void refresh()
+})
 let position = 0
 function visit(m: Model) {
   position = window.scrollY
@@ -51,7 +75,7 @@ function manual() {
     spinning.value = true
     try {
       await refresh('refresh')
-      notify('模型库已刷新')
+      notify(t('refreshed'))
     } finally {
       setTimeout(() => (spinning.value = false), 500)
     }
@@ -86,8 +110,8 @@ onUnmounted(() => {
 <template>
   <header class="top">
     <div class="wrap top-inner">
-      <a class="brand" href="#library" aria-label="Forge3D 首页"><img src="/forge.svg" alt="" />Forge3D</a>
-      <nav aria-label="主导航">
+      <a class="brand" href="#library" :aria-label="t('home')"><img src="/forge.svg" alt="" />Forge3D</a>
+      <nav :aria-label="t('navigation')">
         <a v-for="item of pages" :key="item.key" :href="'#' + item.key" :class="{ active: page === item }">
           <component :is="item.icon" :size="18" />{{ item.label }}
         </a>
@@ -97,16 +121,28 @@ onUnmounted(() => {
           class="status"
           :class="{ live: library.indexed }"
           @click="show(library.indexed ? 'settings' : 'index')"
+          :aria-label="library.indexed ? t('localLibrary') : t('previewOnly') + ' · ' + t('createIndex')"
           :title="library.root"
         >
-          <Database :size="16" />{{ library.indexed ? '本地模型库' : '只读预览' }}
-          <span v-if="!library.indexed">建立索引</span>
+          <Database :size="16" /><span class="status-label">{{
+            t(library.indexed ? 'localLibrary' : 'previewOnly')
+          }}</span>
+          <span class="index-link" v-if="!library.indexed">{{ t('createIndex') }}</span>
         </button>
         <i class="vline"></i>
-        <button class="icon" aria-label="刷新模型库" title="刷新模型库" @click="manual">
+        <label class="language" :title="t('language')">
+          <Languages :size="17" />
+          <span aria-hidden="true">{{ locale === 'en' ? 'EN' : '中文' }}</span>
+          <ChevronDown :size="13" />
+          <select v-model="locale" :aria-label="t('language')" data-testid="language" :disabled="busy">
+            <option value="en" lang="en">English</option>
+            <option value="zh-CN" lang="zh-CN">简体中文</option>
+          </select>
+        </label>
+        <button class="icon" :aria-label="t('refresh')" :title="t('refresh')" @click="manual">
           <RefreshCw :class="{ spin: spinning }" />
         </button>
-        <button class="icon" aria-label="模型库设置" title="模型库设置" @click="show('settings')">
+        <button class="icon" :aria-label="t('settings')" :title="t('settings')" @click="show('settings')">
           <Settings2 />
         </button>
       </div>
@@ -114,12 +150,12 @@ onUnmounted(() => {
   </header>
   <main class="wrap">
     <div class="warning" v-if="connection">
-      <CircleAlert />{{ connection }}<button class="link" @click="manual">重试</button>
+      <CircleAlert />{{ connection }}<button class="link" @click="manual">{{ t('retry') }}</button>
     </div>
     <div class="warning" v-if="library.warnings?.length">
       <CircleAlert />{{ library.warnings.join(' · ') }}
     </div>
-    <div v-if="!ready" class="empty">正在读取模型库…</div>
+    <div v-if="!ready" class="empty">{{ t('loadingLibrary') }}</div>
     <template v-else-if="library.root">
       <Gallery v-show="!selected" :page="page" :hidden="!!selected" @visit="visit" />
       <Detail v-if="selected" :key="selected.dir" :model="selected" :back="page" />
@@ -129,7 +165,7 @@ onUnmounted(() => {
   <div v-if="!panel && (error || toast)" class="toast" role="status">
     <CircleAlert v-if="error" /><Check v-else />{{ error || toast }}
     <button
-      aria-label="关闭提示"
+      :aria-label="t('dismiss')"
       @click="
         () => {
           error = ''

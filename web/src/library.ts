@@ -1,4 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
+import { locale, t } from './i18n'
+import { recall, remember } from './preferences'
 
 export type Group = 'original' | 'working' | 'other' | 'image' | 'video'
 export interface Entry {
@@ -47,15 +49,18 @@ export const latest = (m: Model) => Math.max(0, ...m.files.filter(project).map((
 export const endpoint = (m: Model) => '/models/' + encodeURIComponent(m.number)
 export const size = (bytes: number) =>
   bytes >= 1048576 ? (bytes / 1048576).toFixed(2) + ' MB' : Math.ceil(bytes / 1024) + ' KB'
-const formatter = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-})
-export const date = (iso: string) => formatter.format(new Date(iso))
+const formatter = computed(
+  () =>
+    new Intl.DateTimeFormat(locale.value, {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }),
+)
+export const date = (iso: string) => formatter.value.format(new Date(iso))
 export function source(url: string) {
   try {
     const u = new URL(url)
@@ -92,11 +97,15 @@ export async function api<T>(path: string, data?: object, method = data ? 'POST'
   const form = data instanceof FormData
   const resp = await fetch('/api/v1' + path, {
     method,
-    headers: { 'X-Forge3D': '1', ...(!data || form ? {} : { 'Content-Type': 'application/json' }) },
+    headers: {
+      'X-Forge3D': '1',
+      'Accept-Language': locale.value,
+      ...(!data || form ? {} : { 'Content-Type': 'application/json' }),
+    },
     body: form ? data : JSON.stringify(data),
   })
   const result = await resp.json()
-  if (!resp.ok) throw new ApiError(result.message || '操作失败', result.code, result.suggestion)
+  if (!resp.ok) throw new ApiError(result.message || t('failed'), result.code, result.suggestion)
   return result as T
 }
 
@@ -132,7 +141,7 @@ export async function refresh(scan?: 'build' | 'rebuild' | 'refresh') {
       const updated = selected?.files.find((item) => item.path === file.value?.path)
       if (!selected || !updated) {
         close()
-        notify('文件已移走，请重新选择')
+        notify(t('moved'))
       } else if (updated.modified !== file.value.modified && !updated.warning) {
         subject.value = selected
         file.value = updated
@@ -140,7 +149,7 @@ export async function refresh(scan?: 'build' | 'rebuild' | 'refresh') {
     }
   } catch (e) {
     if (current !== serial) return
-    connection.value = e instanceof ApiError ? e.message : '无法连接 Forge3D，请检查本机服务是否正在运行。'
+    connection.value = e instanceof ApiError ? e.message : t('disconnected')
     if (scan) throw e
   }
 }
@@ -151,7 +160,7 @@ export async function run(work: () => Promise<void>) {
   try {
     await work()
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : '操作未完成，请检查连接并刷新确认。'
+    error.value = e instanceof ApiError ? e.message : t('interrupted')
   } finally {
     busy.value = false
   }
@@ -187,7 +196,7 @@ export function show(p: Panel, m?: Model, f?: Entry, pictures = false) {
 }
 export function writable(fn: () => void, m?: Model) {
   if (m?.read_only) {
-    notify('请先处理模型信息中的错误或编号冲突')
+    notify(t('readOnly'))
     return
   }
   if (library.value.indexed) {
@@ -199,10 +208,10 @@ export function writable(fn: () => void, m?: Model) {
 }
 export async function buildIndex() {
   await refresh('build')
-  if (!library.value.indexed) throw new ApiError('扫描不完整，请检查模型库中的警告。', 'INCOMPLETE')
+  if (!library.value.indexed) throw new ApiError(t('incomplete'), 'INCOMPLETE')
   const next = pending
   close()
-  notify('已建立模型库索引')
+  notify(t('indexed'))
   if (next) window.setTimeout(next, 0)
 }
 
@@ -210,25 +219,13 @@ export async function patch(m: Model, changes: Partial<Model>) {
   const result = await api<Model>(endpoint(m), { revision: m.revision, ...changes }, 'PATCH')
   close()
   await refresh()
-  notify(result.warnings?.join(' · ') || '已保存')
+  notify(result.warnings?.join(' · ') || t('saved'))
 }
 export function favorite(m: Model) {
   writable(() => run(() => patch(m, { favorite: !m.favorite })), m)
 }
 export function preferred(m: Model) {
   return m.files.find((f) => f.path === m.preferred && f.group === 'working')
-}
-export function recall(key: string, fallback = '') {
-  try {
-    return localStorage.getItem('forge3d.' + key) ?? fallback
-  } catch {
-    return fallback
-  }
-}
-export function remember(key: string, value: string) {
-  try {
-    localStorage.setItem('forge3d.' + key, value)
-  } catch {}
 }
 const recentKey = () => 'recent.' + library.value.root
 export const recent = ref<string[]>([])
@@ -246,7 +243,7 @@ export function launch(m: Model, action: 'open' | 'reveal', path = '') {
   run(async () => {
     await api(endpoint(m) + '/' + action, { path })
     if (action === 'open') opened(m)
-    notify(action === 'open' ? '已交给 Bambu Studio 打开' : '已在 Finder 中显示')
+    notify(action === 'open' ? t('opened') : t('revealed'))
     close()
   })
 }

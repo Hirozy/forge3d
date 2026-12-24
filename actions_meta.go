@@ -15,7 +15,7 @@ func checkModelURL(value string) error {
 	}
 	u, err := url.Parse(value)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return fail("INVALID_URL", "请输入完整的 http 或 https 来源链接")
+		return fail("INVALID_URL", "Enter a complete HTTP or HTTPS source URL.", "请输入完整的 http 或 https 来源链接")
 	}
 	return nil
 }
@@ -44,21 +44,21 @@ func setField(n *yaml.Node, key string, value any) {
 
 func readDocument(dir *os.Root, m *Model) (*yaml.Node, error) {
 	if m.ReadOnly {
-		return nil, fail("METADATA_CONFLICT", "%s/model.yaml 存在错误或标识冲突，请修复后重试", m.Dir)
+		return nil, fail("METADATA_CONFLICT", "Fix invalid metadata or conflicting identifiers in %s/model.yaml and try again.", "%s/model.yaml 存在错误或标识冲突，请修复后重试", m.Dir)
 	}
 	data, err := metadataBytes(dir, "model.yaml", 1<<20)
 	if err != nil {
 		return nil, err
 	}
 	if YAMLRevision(data) != m.Revision {
-		return nil, fail("METADATA_CONFLICT", "%s/model.yaml 已变化，请重新加载", m.Dir)
+		return nil, fail("METADATA_CONFLICT", "The file %s/model.yaml changed. Reload it first.", "%s/model.yaml 已变化，请重新加载", m.Dir)
 	}
 	if data == nil {
 		return &yaml.Node{Kind: yaml.MappingNode}, nil
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, fail("METADATA_CONFLICT", "%s/model.yaml 无法解析", m.Dir)
+		return nil, fail("METADATA_CONFLICT", "Could not parse %s/model.yaml.", "%s/model.yaml 无法解析", m.Dir)
 	}
 	return doc.Content[0], nil
 }
@@ -83,10 +83,10 @@ func writeDocument(dir *os.Root, m *Model, n *yaml.Node) error {
 		return err
 	}
 	if buf.Len() > 1<<20 {
-		return fail("INVALID_METADATA", "model.yaml 超过 1 MiB，未写入")
+		return fail("INVALID_METADATA", "The size of model.yaml exceeds 1 MiB. Changes were not saved.", "model.yaml 超过 1 MiB，未写入")
 	}
 	if _, _, err := parseModelMetadata(buf.Bytes()); err != nil {
-		return fail("INVALID_METADATA", "无法保存 model.yaml，%v", err)
+		return fail("INVALID_METADATA", "Could not save model.yaml. %v", "无法保存 model.yaml，%v", err)
 	}
 	err := publish(dir, "model.yaml", &buf, m.Revision != YAMLRevision(nil), func() error {
 		data, err := metadataBytes(dir, "model.yaml", 1<<20)
@@ -94,12 +94,12 @@ func writeDocument(dir *os.Root, m *Model, n *yaml.Node) error {
 			return err
 		}
 		if YAMLRevision(data) != m.Revision {
-			return fail("METADATA_CONFLICT", "%s/model.yaml 已变化，请重新加载", m.Dir)
+			return fail("METADATA_CONFLICT", "The file %s/model.yaml changed. Reload it first.", "%s/model.yaml 已变化，请重新加载", m.Dir)
 		}
 		return nil
 	})
 	if errors.Is(err, os.ErrExist) {
-		return fail("METADATA_CONFLICT", "%s/model.yaml 已变化，请重新加载", m.Dir)
+		return fail("METADATA_CONFLICT", "The file %s/model.yaml changed. Reload it first.", "%s/model.yaml 已变化，请重新加载", m.Dir)
 	}
 	return err
 }
@@ -116,7 +116,7 @@ func recordFork(dir *os.Root, m *Model, r ForkRequest) error {
 		files.Style = 0
 	}
 	if files.Kind != yaml.SequenceNode {
-		return fail("INVALID_METADATA", "model.yaml 中的 files 应为列表")
+		return fail("INVALID_METADATA", "The files field in model.yaml must be a list.", "model.yaml 中的 files 应为列表")
 	}
 	var entry *yaml.Node
 	for _, n := range files.Content {
@@ -146,7 +146,7 @@ func Update(root, number string, p Patch) (*Model, error) {
 	}
 	defer dir.Close()
 	if p.Revision != m.Revision {
-		return nil, fail("METADATA_CONFLICT", "模型已变化，请重新加载后合并修改")
+		return nil, fail("METADATA_CONFLICT", "The model changed. Reload it and merge your changes.", "模型已变化，请重新加载后合并修改")
 	}
 	doc, err := readDocument(dir, m)
 	if err != nil {
@@ -186,7 +186,7 @@ func Update(root, number string, p Patch) (*Model, error) {
 				return nil, err
 			}
 			if f.Group != "working" {
-				return nil, fail("INVALID_PATH", "只能推荐工作文件")
+				return nil, fail("INVALID_PATH", "The preferred file must be a working file.", "只能推荐工作文件")
 			}
 		}
 		setField(doc, "preferred", *p.Preferred)
@@ -198,7 +198,7 @@ func Update(root, number string, p Patch) (*Model, error) {
 				return nil, err
 			}
 			if f.Group != "image" && !f.Project() {
-				return nil, fail("INVALID_PATH", "封面应选择图片或工程")
+				return nil, fail("INVALID_PATH", "Choose an image or a project for the cover.", "封面应选择图片或工程")
 			}
 		}
 		setField(doc, "cover", *p.Cover)

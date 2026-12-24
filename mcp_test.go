@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -30,6 +32,10 @@ func TestMCPAndCLIWithoutHTTP(t *testing.T) {
 	if err != nil || len(tools.Tools) != 8 {
 		t.Fatalf("tools %#v %v", tools, err)
 	}
+	schemas, err := json.Marshal(tools.Tools)
+	if err != nil || strings.ContainsFunc(string(schemas), func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+		t.Fatalf("expected English tool descriptions and schemas, got %s %v", schemas, err)
+	}
 	call := func(tool string, args map[string]any, wantErr bool) map[string]any {
 		t.Helper()
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
@@ -52,7 +58,7 @@ func TestMCPAndCLIWithoutHTTP(t *testing.T) {
 	if result := call("fork_file", args, false); result["created"] != true || result["after_status"] != "none" {
 		t.Fatal(result)
 	}
-	if result := call("fork_file", args, true); result["code"] != "TARGET_EXISTS" {
+	if result := call("fork_file", args, true); result["code"] != "TARGET_EXISTS" || result["message"] != "A file already exists at working/副本.3mf." {
 		t.Fatal(result)
 	}
 	m := call("get_model", map[string]any{"number": "034"}, false)

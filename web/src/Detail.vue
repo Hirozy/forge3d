@@ -34,6 +34,7 @@ import {
   type Entry,
 } from './library'
 import Preview from './Preview.vue'
+import { t } from './i18n'
 const props = defineProps<{ model: Model; back: { key: string; label: string } }>()
 const poster = computed(() => cover(props.model))
 const pictures = computed(() =>
@@ -45,9 +46,9 @@ const groups = computed(() => {
     .filter((f) => f.group === 'working')
     .sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified))
   return [
-    { label: '工作文件', key: 'working', rows: work },
-    { label: '原始文件', key: 'original', rows: files.filter((f) => f.group === 'original') },
-    { label: '其他工程', key: 'other', rows: files.filter((f) => f.group === 'other') },
+    { label: t('working'), key: 'working', rows: work },
+    { label: t('originals'), key: 'original', rows: files.filter((f) => f.group === 'original') },
+    { label: t('other'), key: 'other', rows: files.filter((f) => f.group === 'other') },
   ].filter((g) => g.rows.length || g.key === 'working')
 })
 const attachments = computed(() =>
@@ -68,19 +69,24 @@ function inspect(f: Entry) {
     <div class="detail-grid">
       <aside class="meta">
         <div class="poster">
-          <button class="art" :disabled="!poster" @click="show('view', model, poster, true)" title="查看封面">
+          <button
+            class="art"
+            :disabled="!poster"
+            @click="show('view', model, poster, true)"
+            :title="t('viewCover')"
+          >
             <Preview :src="media(model, poster)" :alt="model.name" />
           </button>
           <button
             class="heart"
             :class="{ liked: model.favorite }"
-            :aria-label="model.favorite ? '取消收藏' : '收藏'"
+            :aria-label="t(model.favorite ? 'unfavorite' : 'favorite')"
             @click="favorite(model)"
           >
             <Heart :size="18" :fill="model.favorite ? 'currentColor' : 'none'" />
           </button>
           <button v-if="pictures" class="album" @click="show('view', model, pictures, true)">
-            <Images :size="16" />{{ pictures.pictures }} 张展示图
+            <Images :size="16" />{{ t('pictureCount', { count: pictures.pictures ?? 0 }) }}
           </button>
         </div>
         <div class="metadata">
@@ -99,15 +105,15 @@ function inspect(f: Entry) {
           /></a>
           <div v-if="model.category || model.tags.length" class="tags">
             <strong v-if="model.category">{{ model.category }}</strong
-            ><span v-for="t of model.tags" :key="t">{{ t }}</span>
+            ><span v-for="tag of model.tags" :key="tag">{{ tag }}</span>
           </div>
           <p class="notes" v-if="model.notes">{{ model.notes }}</p>
           <div class="model-actions">
             <button class="outline" @click="writable(() => show('edit', model), model)">
-              <PencilLine :size="15" />编辑信息
+              <PencilLine :size="15" />{{ t('editModel') }}
             </button>
-            <button class="outline" @click="launch(model, 'reveal')" title="在 Finder 中打开模型目录">
-              <FolderOpen :size="16" />打开目录
+            <button class="outline" @click="launch(model, 'reveal')" :title="t('folderHint')">
+              <FolderOpen :size="16" />{{ t('folder') }}
             </button>
           </div>
         </div>
@@ -117,14 +123,18 @@ function inspect(f: Entry) {
           <div class="group-title">
             <h2>{{ g.label }}</h2>
             <span>{{ g.rows.length }}</span>
-            <small v-if="g.key === 'original'"><LockKeyhole :size="14" />原件保护</small>
+            <small v-if="g.key === 'original'"><LockKeyhole :size="14" />{{ t('protected') }}</small>
           </div>
           <div v-if="!g.rows.length" class="start">
-            从下方的工程 Fork 一份工作副本，即可在 Bambu Studio 中编辑。
+            {{ t('firstFork') }}
           </div>
           <div v-else class="rows">
             <div v-for="f in g.rows" :key="f.path" class="file">
-              <button class="thumbnail" @click="inspect(f)" :aria-label="'预览 ' + base(f.path)">
+              <button
+                class="thumbnail"
+                @click="inspect(f)"
+                :aria-label="t('previewFile', { name: base(f.path) })"
+              >
                 <Preview :src="media(model, f, f.plates?.length ? 'plate' : 'cover')" :alt="base(f.path)" />
                 <Maximize2 :size="16" />
               </button>
@@ -135,7 +145,8 @@ function inspect(f: Entry) {
                   }}
                 </button>
                 <div class="byline">
-                  <span v-if="f.plates?.length">{{ f.plates.length }} 盘</span><span>{{ size(f.size) }}</span
+                  <span v-if="f.plates?.length">{{ t('plateCount', { count: f.plates.length }) }}</span
+                  ><span>{{ size(f.size) }}</span
                   ><span>{{ date(f.modified) }}</span>
                 </div>
                 <div
@@ -150,7 +161,7 @@ function inspect(f: Entry) {
                   {{ f.path }}
                 </div>
                 <div class="dim" v-if="f.forked_from" :title="f.forked_from">
-                  来自 {{ base(f.forked_from) }}
+                  {{ t('forkedFrom', { name: base(f.forked_from) }) }}
                 </div>
                 <p v-if="f.warning" class="accent">{{ f.warning }}</p>
               </div>
@@ -159,31 +170,31 @@ function inspect(f: Entry) {
                   v-if="g.key === 'working'"
                   class="primary"
                   @click="launch(model, 'open', f.path)"
-                  title="用 Bambu Studio 打开"
+                  :title="t('openBambu')"
                 >
-                  <ExternalLink :size="15" />打开
+                  <ExternalLink :size="15" />{{ t('open') }}
                 </button>
                 <button
                   class="outline"
                   data-testid="fork"
                   @click="writable(() => show('fork', model, f), model)"
-                  title="Fork 为独立工作副本"
+                  :title="t('forkHint')"
                 >
                   <GitFork :size="15" />Fork
                 </button>
                 <button
                   class="icon"
                   @click="launch(model, 'reveal', f.path)"
-                  title="在 Finder 中显示"
-                  aria-label="在 Finder 中显示"
+                  :title="t('openFinder')"
+                  :aria-label="t('openFinder')"
                 >
                   <FolderOpen :size="17" />
                 </button>
                 <button
                   class="icon"
                   @click="show('info', model, f)"
-                  title="文件信息与更多操作"
-                  aria-label="文件信息与更多操作"
+                  :title="t('fileOptions')"
+                  :aria-label="t('fileOptions')"
                 >
                   <Ellipsis />
                 </button>
@@ -193,7 +204,7 @@ function inspect(f: Entry) {
         </section>
         <section v-if="attachments.length" class="group">
           <div class="group-title">
-            <h2>附件</h2>
+            <h2>{{ t('attachments') }}</h2>
             <span>{{ attachments.length }}</span>
           </div>
           <div class="attachments">

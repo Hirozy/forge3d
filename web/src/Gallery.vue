@@ -19,6 +19,8 @@ import {
   Star,
 } from 'lucide-vue-next'
 import Preview from './Preview.vue'
+import { t, locale } from './i18n'
+import { recall, remember } from './preferences'
 import {
   library,
   project,
@@ -33,8 +35,6 @@ import {
   panel,
   launch,
   preferred,
-  recall,
-  remember,
   type Model,
 } from './library'
 const props = defineProps<{ page: { label: string; key: string }; hidden: boolean }>()
@@ -47,20 +47,22 @@ const sort = ref(recall('sort', 'desc'))
 const layout = ref(recall('layout', 'grid'))
 const pop = ref('')
 const categories = computed(() =>
-  Array.from(new Set(library.value.models.map((m) => m.category).filter(Boolean))).sort(),
+  Array.from(new Set(library.value.models.map((m) => m.category).filter(Boolean))).sort((a, b) =>
+    a.localeCompare(b, locale.value),
+  ),
 )
-const sorts = [
-  ['desc', '编号降序'],
-  ['asc', '编号升序'],
-  ['time', '最近修改'],
-  ['name', '名称排序'],
-]
-const states = [
-  ['', '全部模型'],
-  ['working', '有工作文件'],
-  ['original', '仅有原件'],
-  ['warning', '需要检查'],
-]
+const sorts = computed(() => [
+  ['desc', t('sortDesc')],
+  ['asc', t('sortAsc')],
+  ['time', t('sortModified')],
+  ['name', t('sortName')],
+])
+const states = computed(() => [
+  ['', t('allModels')],
+  ['working', t('withWorking')],
+  ['original', t('onlyOriginal')],
+  ['warning', t('needsReview')],
+])
 const active = computed(() => Number(!!category.value) + Number(!!state.value))
 function reset() {
   query.value = ''
@@ -73,7 +75,7 @@ watch(layout, (v) => remember('layout', v))
 watch(sort, (v) => remember('sort', v))
 
 const models = computed(() => {
-  const term = query.value.trim().toLocaleLowerCase()
+  const term = query.value.trim().toLocaleLowerCase(locale.value)
   const results = library.value.models.filter((m) => {
     if (props.page.key === 'favorites' && !m.favorite) return false
     if (props.page.key === 'recent' && !recent.value.includes(m.number)) return false
@@ -88,13 +90,13 @@ const models = computed(() => {
     return (
       !term ||
       [m.number, m.name, m.author, m.category, ...m.tags, ...m.files.map((f) => f.path)].some((v) =>
-        v.toLocaleLowerCase().includes(term),
+        v.toLocaleLowerCase(locale.value).includes(term),
       )
     )
   })
   return results.sort((a, b) => {
     if (props.page.key === 'recent') return recent.value.indexOf(a.number) - recent.value.indexOf(b.number)
-    if (sort.value === 'name') return a.name.localeCompare(b.name, 'zh-CN')
+    if (sort.value === 'name') return a.name.localeCompare(b.name, locale.value)
     if (sort.value === 'time') return latest(b) - latest(a)
     return (sort.value === 'asc' ? 1 : -1) * (Number(a.number) - Number(b.number))
   })
@@ -125,9 +127,12 @@ onUnmounted(() => {
   <section>
     <div class="heading">
       <h1>{{ page.label }}</h1>
-      <span class="summary">{{ models.length }} 个模型 <b>·</b> {{ projects }} 个工程</span>
+      <span class="summary"
+        >{{ t('modelCount', { count: models.length }) }} <b>·</b>
+        {{ t('projectCount', { count: projects }) }}</span
+      >
       <button class="primary push" @click="writable(() => show('import'))">
-        <Plus :size="19" />导入模型
+        <Plus :size="19" /> {{ t('importModel') }}
       </button>
     </div>
     <div class="toolbar">
@@ -137,11 +142,13 @@ onUnmounted(() => {
           ref="search"
           v-model="query"
           data-testid="search"
-          aria-label="搜索模型"
-          placeholder="搜索模型、编号、作者或标签"
+          :aria-label="t('search')"
+          :placeholder="t('searchHint')"
           @keydown.esc="query = ''"
         />
-        <button v-if="query" class="icon" aria-label="清除搜索" @click="query = ''"><X :size="16" /></button>
+        <button v-if="query" class="icon" :aria-label="t('clearSearch')" @click="query = ''">
+          <X :size="16" />
+        </button>
         <kbd v-else>⌘ K</kbd>
       </div>
       <div class="popup-anchor filters">
@@ -151,11 +158,11 @@ onUnmounted(() => {
           :aria-expanded="pop === 'filter'"
           @click="pop = pop === 'filter' ? '' : 'filter'"
         >
-          <SlidersHorizontal :size="16" />筛选 {{ active || '' }}<ChevronDown :size="14" />
+          <SlidersHorizontal :size="16" /> {{ t('filters') }} {{ active || '' }}<ChevronDown :size="14" />
         </button>
         <div v-if="pop === 'filter'" class="popup">
           <div class="row">
-            <strong>筛选条件</strong
+            <strong>{{ t('filterOptions') }}</strong
             ><button
               class="link push"
               @click="
@@ -165,21 +172,23 @@ onUnmounted(() => {
                 }
               "
             >
-              重置
+              {{ t('reset') }}
             </button>
           </div>
           <label
-            >工程状态<select v-model="state">
+            >{{ t('projectState')
+            }}<select v-model="state">
               <option v-for="[key, label] in states" :key :value="key">{{ label }}</option>
             </select></label
           >
           <label
-            >分类<select v-model="category">
-              <option value="">全部分类</option>
+            >{{ t('category')
+            }}<select v-model="category">
+              <option value="">{{ t('allCategories') }}</option>
               <option v-for="c of categories" :key="c">{{ c }}</option>
             </select></label
           >
-          <button class="primary" @click="pop = ''">查看 {{ models.length }} 个模型</button>
+          <button class="primary" @click="pop = ''">{{ t('showModels', { count: models.length }) }}</button>
         </div>
       </div>
       <div class="push"></div>
@@ -205,16 +214,16 @@ onUnmounted(() => {
       </div>
       <div class="views">
         <button
-          aria-label="网格视图"
-          title="网格视图"
+          :aria-label="t('grid')"
+          :title="t('grid')"
           :aria-pressed="layout === 'grid'"
           @click="layout = 'grid'"
         >
           <LayoutGrid :size="17" />
         </button>
         <button
-          aria-label="列表视图"
-          title="列表视图"
+          :aria-label="t('list')"
+          :title="t('list')"
           :aria-pressed="layout === 'list'"
           @click="layout = 'list'"
         >
@@ -237,55 +246,52 @@ onUnmounted(() => {
               />
             </span>
             <span class="counts">
-              <span><FileBox :size="15" />{{ count(m, 'original') }} 个原件</span>
+              <span><FileBox :size="15" />{{ t('originalCount', { count: count(m, 'original') }) }}</span>
               <i></i>
-              <span><FolderOpen :size="15" />{{ count(m, 'working') }} 个工作文件</span>
-              <span v-if="count(m, 'other')">另有 {{ count(m, 'other') }} 个工程</span>
+              <span><FolderOpen :size="15" />{{ t('workingCount', { count: count(m, 'working') }) }}</span>
+              <span v-if="count(m, 'other')">{{ t('otherCount', { count: count(m, 'other') }) }}</span>
             </span>
           </span>
         </button>
         <button
           class="heart"
           :class="{ liked: m.favorite }"
-          :aria-label="(m.favorite ? '取消收藏' : '收藏') + m.name"
-          :title="m.favorite ? '取消收藏' : '收藏'"
+          :aria-label="t(m.favorite ? 'unfavoriteName' : 'favoriteName', { name: m.name })"
+          :title="t(m.favorite ? 'unfavorite' : 'favorite')"
           @click="favorite(m)"
         >
           <Heart :size="17" :fill="m.favorite ? 'currentColor' : 'none'" />
         </button>
-        <button
-          v-if="preferred(m)"
-          class="quick"
-          title="用 Bambu Studio 打开推荐文件"
-          @click="launch(m, 'open')"
-        >
-          <Star :size="14" />打开推荐
+        <button v-if="preferred(m)" class="quick" :title="t('preferredHint')" @click="launch(m, 'open')">
+          <Star :size="14" />{{ t('openPreferred') }}
         </button>
       </article>
     </div>
     <div v-else class="empty">
       <template v-if="query || active">
         <Search />
-        <h2>没有符合条件的模型</h2>
-        <button class="outline" @click="reset">清除搜索和筛选</button>
+        <h2>{{ t('noMatches') }}</h2>
+        <button class="outline" @click="reset">{{ t('clearAll') }}</button>
       </template>
       <template v-else-if="page.key === 'favorites'"
         ><Heart />
-        <h2>还没有收藏模型</h2>
-        <p>点一下模型封面上的爱心，就能在这里找到它。</p>
-        <a href="#library" class="link">浏览模型库</a></template
+        <h2>{{ t('noFavorites') }}</h2>
+        <p>{{ t('favoriteHint') }}</p>
+        <a href="#library" class="link">{{ t('browse') }}</a></template
       >
       <template v-else-if="page.key === 'recent'"
         ><Clock3 />
-        <h2>还没有打开记录</h2>
-        <p>通过这个浏览器用 Bambu Studio 打开过的模型会显示在这里。</p>
-        <a href="#library" class="link">浏览模型库</a></template
+        <h2>{{ t('noRecent') }}</h2>
+        <p>{{ t('recentHint') }}</p>
+        <a href="#library" class="link">{{ t('browse') }}</a></template
       >
       <template v-else
         ><Box />
-        <h2>模型库里还没有工程</h2>
-        <p>从本机导入一份或多份 3MF 原件。</p>
-        <button class="outline" @click="writable(() => show('import'))">选择文件</button></template
+        <h2>{{ t('empty') }}</h2>
+        <p>{{ t('importHint') }}</p>
+        <button class="outline" @click="writable(() => show('import'))">
+          {{ t('selectFiles') }}
+        </button></template
       >
     </div>
   </section>

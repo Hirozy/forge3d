@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -68,7 +69,7 @@ func (a *localAPI) refreshIndex(ctx context.Context) {
 	for {
 		if Indexed(a.root) {
 			if l, err := Scan(a.root, true); err != nil {
-				log.Printf("刷新索引失败 %v", err)
+				log.Printf("Could not refresh the index. %v", err)
 			} else {
 				a.last.Store(l)
 			}
@@ -129,6 +130,10 @@ func (a *localAPI) handler(port int) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Add("Vary", "Accept-Language")
+			h.Set("Content-Language", responseLanguage(r.Header.Get("Accept-Language")))
+		}
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
@@ -138,7 +143,7 @@ func (a *localAPI) handler(port int) http.Handler {
 		// successful preflight. Validate Host separately to prevent DNS rebinding.
 		if (r.Host != addr && r.Host != local) || (origin != "" && origin != "http://"+r.Host) ||
 			(r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Forge3D") != "1") {
-			reply(w, nil, fail("FORBIDDEN", "请从本机 Forge3D 页面操作"))
+			reply(w, nil, fail("FORBIDDEN", "Use the local Forge3D page for this action.", "请从本机 Forge3D 页面操作"))
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -148,7 +153,7 @@ func (a *localAPI) handler(port int) http.Handler {
 func (a *localAPI) writable(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !Indexed(a.root) {
-			reply(w, nil, fail("INDEX_REQUIRED", "当前为只读预览，请先建立索引"))
+			reply(w, nil, fail("INDEX_REQUIRED", "Read-only preview. Build the index first.", "当前为只读预览，请先建立索引"))
 			return
 		}
 		next(w, r)
@@ -163,7 +168,7 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(v); err != nil || decoder.Decode(new(any)) != io.EOF {
-		reply(w, nil, fail("INVALID_REQUEST", "请检查 JSON 请求参数"))
+		reply(w, nil, fail("INVALID_REQUEST", "Check the JSON request parameters.", "请检查 JSON 请求参数"))
 		return false
 	}
 	return true
@@ -188,7 +193,7 @@ func reply(w http.ResponseWriter, value any, err error) {
 		w.WriteHeader(status)
 		value = e
 	}
-	_ = json.NewEncoder(w).Encode(value)
+	_ = json.NewEncoder(w).Encode(responseValue(w, value))
 }
 
 func (a *localAPI) models(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +205,7 @@ func (a *localAPI) models(w http.ResponseWriter, r *http.Request) {
 	a.last.Store(l)
 	q := r.URL.Query()
 	filter := searchInput{Query: q.Get("query"), Category: q.Get("category"), Favorite: q.Get("favorite") == "true"}
-	body, err := json.Marshal(filter.filter(l))
+	body, err := json.Marshal(responseValue(w, filter.filter(l)))
 	if err != nil {
 		reply(w, nil, err)
 		return
@@ -249,7 +254,7 @@ func (a *localAPI) importOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !req.DryRun && !Indexed(a.root) {
-		reply(w, nil, fail("INDEX_REQUIRED", "当前为只读预览，请先建立索引"))
+		reply(w, nil, fail("INDEX_REQUIRED", "Read-only preview. Build the index first.", "当前为只读预览，请先建立索引"))
 		return
 	}
 	report, err := ImportOrg(a.root, req.DryRun)

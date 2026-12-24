@@ -1,8 +1,6 @@
 package main
 
 import (
-	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -72,7 +70,7 @@ func (cache projectCache) inspect(dir *os.Root, model string, f *File, st fs.Fil
 		info, err = readProject(src, f.Size)
 		current, checkErr := dir.Lstat(f.Path)
 		if checkErr != nil || !os.SameFile(st, current) || current.Size() != st.Size() || !current.ModTime().Equal(st.ModTime()) {
-			err = errors.New("文件正在写入")
+			err = fail("IO_ERROR", "The file is being written.", "文件正在写入")
 		}
 	}
 	if err != nil {
@@ -80,9 +78,9 @@ func (cache projectCache) inspect(dir *os.Root, model string, f *File, st fs.Fil
 			last.failedAt = time.Now()
 		}
 		if time.Since(last.failedAt) < 4*time.Second && (last.file.Path != "" || time.Since(st.ModTime()) < 4*time.Second) {
-			f.Warning = "正在更新"
+			f.Warning, f.zhWarning = "Updating", "正在更新"
 		} else {
-			f.Warning = fmt.Sprintf("读取失败，%v", err)
+			f.Warning, f.zhWarning = messages("Could not read file. %v", "读取失败，%v", err)
 		}
 		cache[key] = last
 		return
@@ -104,7 +102,7 @@ func loadModel(dir *os.Root, m *Model, org map[string]OrgEntry, cache projectCac
 	}
 	if err != nil {
 		m.ReadOnly = true
-		m.Warnings = append(m.Warnings, fmt.Sprintf("%s/model.yaml 无法读取，%v", m.Dir, err))
+		m.warn("Could not read %s/model.yaml. %v", "%s/model.yaml 无法读取，%v", m.Dir, err)
 		meta, fields = modelMetadata{}, nil
 	}
 	if meta.Number != "" {
@@ -115,7 +113,7 @@ func loadModel(dir *os.Root, m *Model, org map[string]OrgEntry, cache projectCac
 	}
 	if entry, found := org[m.Number]; found {
 		if entry.Conflict {
-			m.Warnings = append(m.Warnings, "Org 中编号 "+m.Number+" 重复，已忽略清单内容")
+			m.warn("Duplicate model number %s in the Org list. Ignored these entries.", "Org 中编号 %s 重复，已忽略清单内容", m.Number)
 		} else {
 			if entry.Name != "" {
 				m.Name = entry.Name
@@ -141,7 +139,7 @@ func loadModel(dir *os.Root, m *Model, org map[string]OrgEntry, cache projectCac
 	}
 	complete := true
 	warn := func(rel string, err error) {
-		m.Warnings = append(m.Warnings, fmt.Sprintf("%s 无法访问，%v", path.Join(m.Dir, rel), err))
+		m.warn("Could not access %s. %v", "%s 无法访问，%v", path.Join(m.Dir, rel), err)
 		complete = false
 	}
 	// WalkDir does not follow links. Keep both same-name and byte-identical
@@ -198,12 +196,12 @@ func loadModel(dir *os.Root, m *Model, org map[string]OrgEntry, cache projectCac
 	}
 	if m.Cover != "" {
 		if f, err := m.Find(m.Cover); err != nil || (f.Group != "image" && !f.Project()) {
-			m.Warnings = append(m.Warnings, "封面文件缺失，请重新选择 "+m.Cover)
+			m.warn("Missing cover file %s. Choose another cover.", "封面文件缺失，请重新选择 %s", m.Cover)
 		}
 	}
 	if m.Preferred != "" {
 		if f, err := m.Find(m.Preferred); err != nil || f.Group != "working" {
-			m.Warnings = append(m.Warnings, "推荐工作文件缺失，请重新选择 "+m.Preferred)
+			m.warn("Missing preferred file %s. Choose another working file.", "推荐工作文件缺失，请重新选择 %s", m.Preferred)
 		}
 	}
 	return complete
@@ -245,7 +243,7 @@ func scanLibrary(root string, persist, rebuild bool) (*Library, error) {
 	org, err := ReadOrg(root)
 	complete := err == nil
 	if err != nil {
-		lib.Warnings = append(lib.Warnings, "清单读取失败，"+err.Error())
+		lib.warn("Could not read the Org list. %v", "清单读取失败，%v", err)
 	}
 	ids, numbers := map[string]int{}, map[string]int{}
 	for _, entry := range entries {
@@ -260,7 +258,7 @@ func scanLibrary(root string, persist, rebuild bool) (*Library, error) {
 		modelRoot, err := dir.OpenRoot(m.Dir)
 		if err != nil {
 			m.ReadOnly = true
-			m.Warnings = append(m.Warnings, "模型目录无法访问，"+err.Error())
+			m.warn("Could not access the model folder. %v", "模型目录无法访问，%v", err)
 			complete = false
 		} else {
 			if !loadModel(modelRoot, &m, org, cache) {
@@ -277,11 +275,11 @@ func scanLibrary(root string, persist, rebuild bool) (*Library, error) {
 		m := &lib.Models[idx]
 		if numbers[m.Number] > 1 {
 			m.ReadOnly = true
-			m.Warnings = append(m.Warnings, "模型编号冲突 "+m.Number)
+			m.warn("Duplicate model number %s.", "模型编号冲突 %s", m.Number)
 		}
 		if ids[strings.ToLower(m.ID)] > 1 {
 			m.ReadOnly = true
-			m.Warnings = append(m.Warnings, "模型 ID 冲突 "+m.ID)
+			m.warn("Duplicate model ID %s.", "模型 ID 冲突 %s", m.ID)
 		}
 		for _, f := range m.Files {
 			if f.Project() {
@@ -295,11 +293,11 @@ func scanLibrary(root string, persist, rebuild bool) (*Library, error) {
 	}
 	if persist {
 		if !complete {
-			lib.Warnings = append(lib.Warnings, "扫描不完整，原有索引未更新")
+			lib.warn("The scan was incomplete. The previous index was left unchanged.", "扫描不完整，原有索引未更新")
 			return lib, nil
 		}
 		if err := writeIndex(lib, rebuild); err != nil {
-			return lib, fmt.Errorf("索引待刷新，%w", err)
+			return lib, fail(asAppError(err).Code, "The index needs a refresh. %v", "索引待刷新，%v", err)
 		}
 		lib.Indexed = true
 	}

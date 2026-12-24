@@ -114,6 +114,48 @@ async function checkLayout(page, name) {
   }
 }
 
+async function checkLanguages(page, url) {
+  const ui = (id) => page.getByTestId(id)
+  const errors = []
+  page.on('pageerror', (err) => errors.push(err.message))
+  page.setDefaultTimeout(8000)
+  await page.goto(url)
+  await ui('model-034').waitFor()
+  assert.equal(await page.title(), 'Forge3D · Library')
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en')
+  assert.match(await page.locator('.summary').innerText(), /2 models · 2 projects/)
+  await ui('model-034').getByText('1 original', { exact: true }).waitFor()
+  await ui('model-034').getByText('0 working files', { exact: true }).waitFor()
+  await checkLayout(page, 'gallery-en')
+  await ui('search').fill('暴风')
+  await page.getByRole('button', { name: 'Filters' }).click()
+  await page.getByLabel('Project status').selectOption('original')
+  await page.getByRole('button', { name: 'Show 1 model', exact: true }).click()
+  const translated = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/models') && r.request().headers()['accept-language'] === 'zh-CN',
+  )
+  await ui('language').selectOption('zh-CN')
+  assert.equal((await translated).headers()['content-language'], 'zh-CN')
+  assert.equal(await ui('search').inputValue(), '暴风')
+  assert.equal(await ui('search').getAttribute('placeholder'), '搜索模型、编号、作者或标签')
+  await page.getByRole('button', { name: '筛选 1' }).waitFor()
+  assert.equal(await ui('model-002').count(), 0)
+  await ui('model-034').click()
+  await ui('fork').waitFor()
+  await page.reload()
+  await page.getByRole('heading', { name: '原始文件' }).waitFor()
+  assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN')
+  await ui('language').selectOption('en')
+  await page.getByRole('heading', { name: 'Original files' }).waitFor()
+  await page.getByRole('heading', { name: '暴风战斧' }).waitFor()
+  await page.getByText('1 plate', { exact: true }).waitFor()
+  await checkLayout(page, 'detail-en')
+  await ui('fork').click()
+  await page.getByRole('heading', { name: 'Build library index' }).waitFor()
+  assert.deepEqual(errors, [])
+  await page.close()
+}
+
 async function exercise(page, url) {
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
@@ -123,6 +165,7 @@ async function exercise(page, url) {
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   await ui('model-034').waitFor()
   await ui('model-002').waitFor()
+  assert.equal(await page.title(), 'Forge3D · 模型库')
   await checkLayout(page, 'gallery')
   await ui('search').fill('暴风')
   await ui('model-002').waitFor({ state: 'hidden' })
@@ -178,17 +221,32 @@ async function exercise(page, url) {
   await page.locator('dialog').getByRole('button', { name: '导入模型' }).click()
   await page.locator('.title-line').getByText('本机导入').waitFor()
   assert.deepEqual(await readFile(join(root, '035.本机导入', 'originals', 'Stormbreaker + V2.3mf')), initial)
+  // Fail a duplicate Fork in English on a Chinese browser. Keep the user's file name intact.
+  await ui('language').selectOption('en')
+  await page.getByRole('link', { name: 'Favorites', exact: true }).click()
+  await ui('model-034').click()
+  await page.locator('.tags').getByText('配色').waitFor()
+  await ui('fork').last().click()
+  await ui('fork-name').fill(name)
+  await ui('after-none').click()
+  await ui('confirm-fork').click()
+  await page
+    .getByRole('alert')
+    .filter({ hasText: 'already exists at working/' + name + '.3mf' })
+    .waitFor()
+  await checkLayout(page, 'fork-en')
+  assert.deepEqual(await readFile(target), initial)
   assert.deepEqual(await readFile(original), initial)
   assert.deepEqual(errors, [])
 }
 
 // Optional, read-only render checks on an already running local instance.
 // Reject all non-GET requests before they leave the isolated browser context.
-async function checkPreview(port) {
+async function checkPreview(port, locale = 'zh-CN') {
   const url = new URL('http://127.0.0.1:' + Number(port) + '/')
   const browser = await chromium.launch({ headless: true })
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale })
     await page.route('**/*', (route) => {
       const req = route.request()
       return req.method() === 'GET' && new URL(req.url()).origin === url.origin
@@ -228,29 +286,37 @@ async function checkPreview(port) {
     )
     if (shots) await page.screenshot({ path: join(shots, 'files.png'), fullPage: true })
     await checkLayout(page, 'model')
+    async function checkLastImage() {
+      const items = page.locator('.strip button')
+      await items.last().waitFor()
+      assert.ok((await items.count()) > 1)
+      await items.last().click()
+      // A lazy image may still be displaying the previous slide when the click returns.
+      await page.waitForFunction(() => {
+        const img = document.querySelector('dialog .stage img')
+        const last = document.querySelector('.strip button:last-child img')
+        return img && last && img.currentSrc === last.src && img.complete && img.naturalWidth > 0
+      })
+      await page.locator('dialog .stage img').evaluate((img) => img.decode())
+    }
     if (first.files.some((f) => f.plates?.length > 1)) {
       await page
         .locator('.file')
-        .filter({ hasText: /\d+ 盘/ })
+        .filter({ has: page.getByText(/^(?:[2-9]|\d{2,}) (?:盘|plates)$/) })
         .first()
         .locator('.thumbnail')
         .click()
       await page.locator('dialog .stage img').evaluate((img) => img.decode())
-      const items = page.locator('.strip button')
-      if (await items.count()) {
-        await items.last().click()
-        await page.locator('dialog .stage img').evaluate((img) => img.decode())
-        if (shots) await page.screenshot({ path: join(shots, 'plates.png') })
-      }
+      await checkLastImage()
+      if (shots) await page.screenshot({ path: join(shots, 'plates.png') })
       await page.keyboard.press('Escape')
     }
     if (await page.locator('.album').count()) {
       await page.locator('.album').click()
-      await page.locator('.strip button').last().click()
-      await page.locator('dialog .stage img').evaluate((img) => img.decode())
+      await checkLastImage()
     }
     assert.deepEqual(errors, [])
-    console.log('PASS · 只读图库与文件预览 · ' + models.length + ' 个模型')
+    console.log(`PASS · read-only gallery and file previews · ${models.length} models · ${locale}`)
   } finally {
     await browser.close()
   }
@@ -259,7 +325,7 @@ async function checkPreview(port) {
 try {
   if (shots) await mkdir(shots, { recursive: true })
   if (process.argv[3] === '--preview') {
-    await checkPreview(process.argv[4])
+    await checkPreview(process.argv[4], process.argv[5])
   } else {
     await fixture()
     const server = start()
@@ -267,9 +333,12 @@ try {
       const url = await server.url
       const browser = await chromium.launch({ headless: true })
       try {
+        await checkLanguages(await browser.newPage({ locale: 'en-US' }), url)
         const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
         await exercise(page, url)
-        console.log('PASS · 搜索、预览、建立索引、Fork、自动刷新、推荐、编辑、收藏、导入、桌面与移动布局')
+        console.log(
+          'PASS · English and Chinese · gallery, indexing, Fork, refresh, edits, favorites, import, desktop and mobile layouts',
+        )
       } finally {
         await browser.close()
       }

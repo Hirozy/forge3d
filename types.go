@@ -1,16 +1,15 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 	"time"
 )
 
 type Library struct {
-	Root     string   `json:"root"`
-	Indexed  bool     `json:"indexed"`
-	Models   []Model  `json:"models"`
-	Warnings []string `json:"warnings,omitempty"`
+	Root    string  `json:"root"`
+	Indexed bool    `json:"indexed"`
+	Models  []Model `json:"models"`
+	notices
 }
 
 type Model struct {
@@ -28,8 +27,8 @@ type Model struct {
 	Preferred string   `json:"preferred"`
 	Files     []File   `json:"files"`
 	Revision  string   `json:"revision"`
-	Warnings  []string `json:"warnings,omitempty"`
-	ReadOnly  bool     `json:"read_only,omitempty"` // invalid metadata or conflict
+	notices
+	ReadOnly bool `json:"read_only,omitempty"` // invalid metadata or conflict
 }
 
 type File struct {
@@ -44,6 +43,7 @@ type File struct {
 	HasCover   bool      `json:"has_cover,omitempty"` // embedded model cover independent of plates
 	ForkedFrom string    `json:"forked_from,omitempty"`
 	Warning    string    `json:"warning,omitempty"`
+	zhWarning  string
 }
 
 func (f File) Project() bool {
@@ -53,25 +53,24 @@ func (f File) Project() bool {
 type AppError struct {
 	Code       string `json:"code"`
 	Message    string `json:"message"`
+	zhMessage  string
 	Suggestion string `json:"suggestion,omitempty"`
 }
 
 func (e *AppError) Error() string { return e.Message }
-func fail(code, format string, args ...any) *AppError {
-	return &AppError{Code: code, Message: fmt.Sprintf(format, args...)}
-}
+
 func (l *Library) Find(number string) (*Model, error) {
 	var m *Model
 	for i := range l.Models {
 		if l.Models[i].Number == number {
 			if m != nil {
-				return nil, fail("AMBIGUOUS", "编号 %s 存在冲突", number)
+				return nil, fail("AMBIGUOUS", "Multiple models have the number %s.", "编号 %s 存在冲突", number)
 			}
 			m = &l.Models[i]
 		}
 	}
 	if m == nil {
-		return nil, fail("NOT_FOUND", "找不到模型 %s", number)
+		return nil, fail("NOT_FOUND", "Model %s was not found.", "找不到模型 %s", number)
 	}
 	return m, nil
 }
@@ -81,7 +80,7 @@ func (m *Model) Find(path string) (*File, error) {
 			return &m.Files[i], nil
 		}
 	}
-	return nil, fail("NOT_FOUND", "文件不存在 %s", path)
+	return nil, fail("NOT_FOUND", "The file %s does not exist.", "文件不存在 %s", path)
 }
 func (m *Model) Matches(query string) bool {
 	return strings.Contains(strings.ToLower(strings.Join([]string{m.Number, m.Name, m.Author, m.Category, strings.Join(m.Tags, " ")}, " ")), strings.ToLower(strings.TrimSpace(query)))
@@ -105,11 +104,11 @@ type ForkRequest struct {
 	After  string `json:"after,omitempty"`
 }
 type ForkResult struct {
-	Created     bool     `json:"created"`
-	Path        string   `json:"path"`
-	ForkedFrom  string   `json:"forked_from"`
-	AfterStatus string   `json:"after_status"` // none, open, reveal, failed
-	Warnings    []string `json:"warnings,omitempty"`
+	Created     bool   `json:"created"`
+	Path        string `json:"path"`
+	ForkedFrom  string `json:"forked_from"`
+	AfterStatus string `json:"after_status"` // none, open, reveal, failed
+	notices
 }
 type OrgReport struct {
 	Added     []string `json:"added"`

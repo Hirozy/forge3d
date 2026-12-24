@@ -26,7 +26,7 @@ func metadataBytes(dir *os.Root, name string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s 不是普通文件", name)
+		return nil, fail("IO_ERROR", "%s is not a regular file.", "%s 不是普通文件", name)
 	}
 	f, err := dir.Open(name)
 	if err != nil {
@@ -35,7 +35,7 @@ func metadataBytes(dir *os.Root, name string, limit int64) ([]byte, error) {
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%s 超过 %d MiB", name, limit>>20)
+		return nil, fail("IO_ERROR", "%s exceeds %d MiB.", "%s 超过 %d MiB", name, limit>>20)
 	}
 	return data, err
 }
@@ -117,15 +117,15 @@ func parseModelMetadata(data []byte) (modelMetadata, map[string]bool, error) {
 	var doc yaml.Node
 	if err := dec.Decode(&doc); err != nil {
 		if err == io.EOF {
-			err = errors.New("文件为空")
+			err = fail("INVALID_METADATA", "The file is empty.", "文件为空")
 		}
 		return meta, nil, err
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return meta, nil, errors.New("顶层必须是对象")
+		return meta, nil, fail("INVALID_METADATA", "The top level of the YAML document must be a mapping.", "顶层必须是对象")
 	}
 	if err := dec.Decode(&yaml.Node{}); err != io.EOF {
-		return meta, nil, errors.New("仅支持一个 YAML 文档")
+		return meta, nil, fail("INVALID_METADATA", "Only one YAML document is supported.", "仅支持一个 YAML 文档")
 	}
 	if err := doc.Decode(&meta); err != nil {
 		return meta, nil, err
@@ -135,10 +135,10 @@ func parseModelMetadata(data []byte) (modelMetadata, map[string]bool, error) {
 		fields[nodes[i].Value] = true
 	}
 	if fields["schema_version"] && meta.Schema != 1 {
-		return meta, nil, fmt.Errorf("不支持的 schema_version %d", meta.Schema)
+		return meta, nil, fail("INVALID_METADATA", "Unsupported schema_version %d.", "不支持的 schema_version %d", meta.Schema)
 	}
 	if fields["number"] && !numberPattern.MatchString(meta.Number) {
-		return meta, nil, errors.New("编号应为至少三位数字")
+		return meta, nil, fail("INVALID_METADATA", "The model number must contain at least three digits.", "编号应为至少三位数字")
 	}
 	return meta, fields, nil
 }

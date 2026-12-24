@@ -194,7 +194,7 @@ func TestScanExternalSaves(t *testing.T) {
 	inspectLibrary(t, root, false)
 	scanPut(t, root, file, []byte("partial"))
 	partial := inspectLibrary(t, root, false).Models[0].Files[0]
-	if partial.Warning != "正在更新" || partial.Pictures != 2 || !slices.Equal(partial.Plates, []int{1}) {
+	if partial.Warning != "Updating" || partial.Pictures != 2 || !slices.Equal(partial.Plates, []int{1}) {
 		t.Fatal(partial)
 	}
 	scanPut(t, root, "001.模型/.saving", sampleProject(t, 1, 2))
