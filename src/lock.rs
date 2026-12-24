@@ -1,31 +1,56 @@
-//! Keep the directory descriptors open from validation through publication.
-//! In particular, replacing a work directory with a symlink during a copy
-//! must not redirect the write to the original file or outside the model.
-use crate::{AppError, Result, metadata::open_dir};
-use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
-use rustix::io::Errno;
-use std::fs::{File, Metadata};
+//! Pin the destination and its ancestors through publication. A work folder
+//! replaced by a link must never redirect a write outside the selected model.
+use crate::metadata::{child_dir, open_dir};
+use crate::platform::fs::{Directory, file_info, valid_component};
+use crate::{AppError, Result};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
+use std::ops::Deref;
 use std::path::Path;
 use uuid::Uuid;
 
-/// All writers lock the library directory, even before an index exists.
-/// Closing the descriptor releases the lock in every return path.
-pub fn lock_library(root: &Path) -> Result<File> {
-    let file = open_dir(root, "")?;
-    file.lock()?;
-    Ok(file)
+#[cfg(unix)]
+#[path = "lock/unix.rs"]
+mod os;
+#[cfg(windows)]
+#[path = "lock/windows.rs"]
+mod os;
+
+pub struct LibraryLock {
+    #[cfg(windows)]
+    _lease: File,
+    root: Directory,
+}
+
+impl Deref for LibraryLock {
+    type Target = Directory;
+
+    fn deref(&self) -> &Directory {
+        &self.root
+    }
+}
+
+/// All writers acquire the same lock even before an index exists. Closing the
+/// descriptor releases the lock on every return path.
+pub fn lock_library(root: &Path) -> Result<LibraryLock> {
+    lock_directory(open_dir(root, "")?)
+}
+
+pub fn lock_directory(root: Directory) -> Result<LibraryLock> {
+    #[cfg(unix)]
+    root.lock()?;
+    Ok(LibraryLock {
+        #[cfg(windows)]
+        _lease: os::lock_file(&root)?,
+        root,
+    })
 }
 
 pub fn valid_relative(path: &str) -> bool {
-    !path.contains(['\\', '\0', '\r', '\n'])
-        && path
-            .split('/')
-            .all(|part| !part.trim().is_empty() && !part.starts_with(['.', '~']))
+    path.split('/').all(valid_component)
 }
 
-pub fn work_dir(model: &File, sub: &str) -> Result<File> {
+pub fn work_dir(model: &Directory, sub: &str) -> Result<Directory> {
     if !valid_relative(sub) || !matches!(sub.split('/').next(), Some("working" | "X2D")) {
         return Err(AppError::new(
             "INVALID_PATH",
@@ -34,20 +59,19 @@ pub fn work_dir(model: &File, sub: &str) -> Result<File> {
         ));
     }
     let mut parent = model.try_clone()?;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     for part in sub.split('/') {
-        let open = || fs::openat(&parent, part, flags, Mode::empty());
-        let child = match open() {
-            Err(Errno::NOENT) => {
-                match fs::mkdirat(&parent, part, Mode::from_raw_mode(0o755)) {
-                    Ok(()) | Err(Errno::EXIST) => {}
-                    Err(e) => return Err(io::Error::from(e).into()),
+        let child = match child_dir(&parent, part) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Err(e) = os::create_dir(&parent, part)
+                    && e.kind() != io::ErrorKind::AlreadyExists
+                {
+                    return Err(e.into());
                 }
-                open()
+                child_dir(&parent, part)
             }
             result => result,
         };
-        parent = child.map(File::from).map_err(|_| {
+        parent = child.map_err(|_| {
             AppError::new(
                 "INVALID_PATH",
                 format!("The folder is unavailable or is a symbolic link. {sub}"),
@@ -58,25 +82,34 @@ pub fn work_dir(model: &File, sub: &str) -> Result<File> {
     Ok(parent)
 }
 
-pub fn exists(dir: &File, name: &str) -> io::Result<bool> {
-    match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(_) => Ok(true),
-        Err(Errno::NOENT) => Ok(false),
-        Err(e) => Err(e.into()),
+pub fn exists(dir: &Directory, name: &str) -> io::Result<bool> {
+    if !valid_component(name) {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
+    os::exists(dir, name)
 }
 
 /// Atomically expose a complete file (or a staged model directory), never
-/// replacing an existing destination. macOS maps NOREPLACE to RENAME_EXCL.
-pub fn publish_new(dir: &File, stage: &str, name: &str) -> Result<()> {
-    match fs::renameat_with(dir, stage, dir, name, RenameFlags::NOREPLACE) {
+/// replacing an existing destination. Staging names are private to this module.
+pub fn publish_new(dir: &Directory, stage: &str, name: &str) -> Result<()> {
+    if !valid_component(name)
+        || !stage.starts_with(".forge3d-")
+        || stage.contains(['/', '\\', '\0'])
+    {
+        return Err(AppError::new(
+            "INVALID_PATH",
+            "Invalid file name.",
+            "文件名无效",
+        ));
+    }
+    match os::rename(dir, stage, name, false) {
         Ok(()) => Ok(()),
-        Err(Errno::EXIST) => Err(AppError::new(
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(AppError::new(
             "TARGET_EXISTS",
             format!("A file or folder already exists at {name}."),
             format!("文件或目录已存在 {name}"),
         )),
-        Err(e) => Err(io::Error::from(e).into()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -84,65 +117,82 @@ pub fn publish_new(dir: &File, stage: &str, name: &str) -> Result<()> {
 /// temporary file. Only existing metadata may be replaced, after rechecking
 /// its revision. No hard link is ever created to a project.
 pub fn publish(
-    dir: &File,
+    dir: &Directory,
     name: &str,
     mut src: impl Read,
     replace: bool,
     validate: impl FnOnce(u64) -> Result<()>,
 ) -> Result<()> {
+    if !valid_component(name) || (replace && name != "model.yaml") {
+        return Err(AppError::new(
+            "INVALID_PATH",
+            "Invalid destination.",
+            "目标文件无效",
+        ));
+    }
     let tmp = format!(".forge3d-{}.tmp", Uuid::new_v4());
-    let mut file = File::from(
-        fs::openat(
-            dir,
-            tmp.as_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )
-        .map_err(io::Error::from)?,
-    );
+    let mut file = os::create_temp(dir, &tmp)?;
     let result = (|| {
         let written = io::copy(&mut src, &mut file)?;
         file.sync_all()?;
         drop(file);
         validate(written)?;
         if replace {
-            fs::renameat(dir, tmp.as_str(), dir, name).map_err(io::Error::from)?;
+            os::rename(dir, &tmp, name, true)?;
             Ok(())
         } else {
             publish_new(dir, &tmp, name)
         }
     })();
     if result.is_err() {
-        let _ = fs::unlinkat(dir, tmp.as_str(), AtFlags::empty());
+        os::remove_temp(dir, &tmp);
     }
     result
 }
 
+#[derive(PartialEq)]
+struct Fingerprint {
+    id: (u64, u64),
+    size: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+fn fingerprint(file: &File) -> io::Result<Fingerprint> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok(Fingerprint {
+        id: file_info(file)?.id,
+        size: meta.len(),
+        modified: meta.modified()?,
+        #[cfg(unix)]
+        changed: (meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
 pub fn copy_checked(
     src: &mut File,
-    dir: &File,
+    dir: &Directory,
     name: &str,
-    check: impl FnOnce() -> io::Result<Metadata>,
+    check: impl FnOnce() -> io::Result<File>,
 ) -> Result<()> {
-    let before = src.metadata()?;
-    if !before.is_file() {
+    if !src.metadata()?.is_file() {
         return Err(AppError::new(
             "INVALID_PATH",
             "The source must be a regular file.",
             "来源必须为普通文件",
         ));
     }
+    #[cfg(windows)]
+    let _pin = os::pin_source(src)?;
+    let before = fingerprint(src)?;
     publish(dir, name, src, false, |written| {
-        if written == before.len()
-            && check().is_ok_and(|now| {
-                now.dev() == before.dev()
-                    && now.ino() == before.ino()
-                    && now.len() == before.len()
-                    && now.mtime() == before.mtime()
-                    && now.mtime_nsec() == before.mtime_nsec()
-                    && now.ctime() == before.ctime()
-                    && now.ctime_nsec() == before.ctime_nsec()
-            })
+        if written == before.size
+            && check()
+                .and_then(|file| fingerprint(&file))
+                .is_ok_and(|now| now == before)
         {
             Ok(())
         } else {
@@ -153,4 +203,47 @@ pub fn copy_checked(
             ))
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn same_size_and_timestamp_do_not_hide_source_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first.3mf");
+        let second = root.path().join("second.3mf");
+        fs::write(&first, "same").unwrap();
+        fs::write(&second, "size").unwrap();
+        let mut source = File::open(&first).unwrap();
+        let modified = source.metadata().unwrap().modified().unwrap();
+        File::options()
+            .write(true)
+            .open(&second)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let dir = open_dir(root.path(), "").unwrap();
+        let error =
+            copy_checked(&mut source, &dir, "copy.3mf", || File::open(&second)).unwrap_err();
+        assert_eq!(error.code, "SOURCE_CHANGED");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn no_clobber_for_complete_model_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join(".forge3d-import-staging");
+        let target = root.path().join("001.模型");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("original.3mf"), "existing").unwrap();
+        let dir = open_dir(root.path(), "").unwrap();
+        let err = publish_new(&dir, ".forge3d-import-staging", "001.模型").unwrap_err();
+        assert_eq!(err.code, "TARGET_EXISTS");
+        assert_eq!(fs::read(target.join("original.3mf")).unwrap(), b"existing");
+        assert!(stage.exists());
+    }
 }

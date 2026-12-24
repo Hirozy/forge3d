@@ -303,7 +303,7 @@ function setField(changes: Partial<Model>) {
           <div class="inset"><CheckCircle2 /> {{ created.path }}</div>
           <p v-for="msg of created.warnings" :key="msg">{{ msg }}</p>
           <footer>
-            <button class="outline" @click="launch(m, 'reveal', created.path)">{{ t('openFinder') }}</button
+            <button class="outline" @click="launch(m, 'reveal', created.path)">{{ t('revealFile') }}</button
             ><button class="primary" @click="launch(m, 'open', created.path)">
               {{ t('dialogOpenCopy') }}
             </button>
@@ -351,7 +351,7 @@ function setField(changes: Partial<Model>) {
               ><input type="radio" name="after" value="open" v-model="after" />{{ t('openBambu') }}</label
             >
             <label
-              ><input type="radio" name="after" value="reveal" v-model="after" />{{ t('openFinder') }}</label
+              ><input type="radio" name="after" value="reveal" v-model="after" />{{ t('revealFile') }}</label
             >
             <label data-testid="after-none"
               ><input type="radio" name="after" value="none" v-model="after" />{{ t('dialogOnly') }}</label
@@ -393,7 +393,7 @@ function setField(changes: Partial<Model>) {
           <button v-if="f.group === 'working'" @click="launch(m, 'open', f.path)">
             <ExternalLink />{{ t('openBambu') }}
           </button>
-          <button @click="launch(m, 'reveal', f.path)"><FolderOpen />{{ t('openFinder') }}</button>
+          <button @click="launch(m, 'reveal', f.path)"><FolderOpen />{{ t('revealFile') }}</button>
           <button
             v-if="f.group === 'working'"
             @click="setField({ preferred: m.preferred === f.path ? '' : f.path })"

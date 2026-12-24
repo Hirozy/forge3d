@@ -43,7 +43,7 @@ enum Command {
     /// List, inspect, edit or import models.
     #[command(subcommand)]
     Model(ModelCommand),
-    /// Fork a project, open a working copy or reveal files in Finder.
+    /// Fork a project, open a working copy or reveal files in the file manager.
     #[command(subcommand)]
     File(FileCommand),
 }
@@ -129,7 +129,7 @@ enum FileCommand {
         #[arg(long, default_value = "")]
         path: String,
     },
-    /// Reveal the specified file or the model folder in Finder.
+    /// Show the specified file or the model folder in the file manager.
     Reveal {
         number: String,
         #[arg(long, default_value = "")]
@@ -141,42 +141,60 @@ enum FileCommand {
 #[serde(default)]
 struct Config {
     root: PathBuf,
+    bambu_studio: Option<PathBuf>,
 }
 
 fn home() -> Result<PathBuf> {
-    env::var_os("HOME")
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    env::var_os(variable)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| AppError::new("INVALID_CONFIG", "HOME is not set.", "未设置 HOME"))
+        .ok_or_else(|| {
+            AppError::new(
+                "INVALID_CONFIG",
+                format!("{variable} is not set."),
+                format!("未设置 {variable}"),
+            )
+        })
+}
+
+fn config() -> Result<Config> {
+    let path = home()?.join(".config/forge3d/config.yaml");
+    match fs::read(&path) {
+        Ok(data) => serde_yaml::from_slice::<Option<Config>>(&data)
+            .map(Option::unwrap_or_default)
+            .map_err(|err| {
+                AppError::new(
+                    "INVALID_CONFIG",
+                    format!("Could not read configuration {}. {err}", path.display()),
+                    format!("无法读取配置文件 {}。{err}", path.display()),
+                )
+            }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn expand_home(path: PathBuf) -> Result<PathBuf> {
+    match path.strip_prefix("~") {
+        Ok(rest) => Ok(home()?.join(rest)),
+        Err(_) => Ok(path),
+    }
+}
+
+pub(crate) fn bambu_studio_path() -> Result<Option<PathBuf>> {
+    config()?.bambu_studio.map(expand_home).transpose()
 }
 
 fn resolve_root(override_root: Option<PathBuf>) -> Result<PathBuf> {
     let mut root = override_root.unwrap_or_default();
     if root.as_os_str().is_empty() {
-        let path = home()?.join(".config/forge3d/config.yaml");
-        match fs::read(&path) {
-            Ok(data) => {
-                root = serde_yaml::from_slice::<Option<Config>>(&data)
-                    .map_err(|err| {
-                        AppError::new(
-                            "INVALID_CONFIG",
-                            format!("Could not read configuration {}. {err}", path.display()),
-                            format!("无法读取配置文件 {}。{err}", path.display()),
-                        )
-                    })?
-                    .unwrap_or_default()
-                    .root;
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
-        }
+        root = config()?.root;
     }
     if root.as_os_str().is_empty() {
         root = home()?.join("Forge3D");
-    } else if let Ok(rest) = root.strip_prefix("~") {
-        root = home()?.join(rest);
     }
-    Ok(std::path::absolute(root)?)
+    Ok(std::path::absolute(expand_home(root)?)?)
 }
 
 // Resolve relative paths before entering the workspace. Never create a

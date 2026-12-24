@@ -201,7 +201,7 @@ impl Tools {
             .await
     }
 
-    #[tool(description = "Reveal a file in Finder. Omit path to open the model folder.")]
+    #[tool(description = "Show a file in the file manager. Omit path to open the model folder.")]
     async fn reveal_file(&self, Parameters(a): Parameters<FileArgs>) -> ToolResult {
         self.call(move |root| launch_result(root, &a.number, &a.path, "reveal"))
             .await

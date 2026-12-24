@@ -11,8 +11,23 @@ use tempfile::tempdir;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 fn invoke(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_forge3d"))
-        .env("HOME", home)
+    let mut binary = Path::new(env!("CARGO_BIN_EXE_forge3d")).to_path_buf();
+    if !binary.is_absolute() {
+        // Cross-built test suites run on the target with the binary beside them.
+        binary = std::env::current_exe()
+            .unwrap()
+            .with_file_name(binary.file_name().unwrap());
+    }
+    Command::new(binary)
+        .env(
+            "HOME",
+            if cfg!(windows) {
+                home.join("other")
+            } else {
+                home.to_owned()
+            },
+        )
+        .env("USERPROFILE", home)
         .env("LC_ALL", "zh_CN.UTF-8")
         .current_dir(home)
         .args(args)
@@ -121,6 +136,20 @@ fn import_fork_and_patch_with_explicit_clears() {
         "working/副本 (2).3mf"
     );
     let info = call(&["model", "get", "001", "--json"]);
+    let config = home.join(".config/forge3d/config.yaml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "bambu_studio: ~/Missing/Studio\n").unwrap();
+    let err = failure(
+        home,
+        &["file", "open", "001", "--path", target],
+        "INVALID_CONFIG",
+    );
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains(home.join("Missing").to_str().unwrap())
+    );
     let update = [
         "model",
         "update",

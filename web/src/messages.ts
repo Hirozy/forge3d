@@ -1,3 +1,6 @@
+// Cargo sets the target OS, including when the binary is cross-compiled.
+export const windows = import.meta.env.VITE_FORGE3D_PLATFORM === 'windows'
+
 // Pairs are [English, Simplified Chinese]. Keep filenames and other user data
 // in placeholders so they never take part in plural selection or translation.
 export const messages = {
@@ -9,7 +12,9 @@ export const messages = {
   editModel: ['Edit details', '编辑信息'],
   settings: ['Library settings', '模型库设置'],
   previewOnly: ['Read-only preview', '只读预览'],
-  openFinder: ['Show in Finder', '在 Finder 中显示'],
+  revealFile: windows
+    ? ['Show in File Explorer', '在文件资源管理器中显示']
+    : ['Show in Finder', '在 Finder 中显示'],
   openBambu: ['Open in Bambu Studio', '用 Bambu Studio 打开'],
   author: ['Author', '作者'],
   category: ['Category', '分类'],
@@ -75,7 +80,10 @@ export const messages = {
     '通过这个浏览器用 Bambu Studio 打开过的模型会显示在这里。',
   ],
   empty: ['Your library is empty', '模型库里还没有工程'],
-  importHint: ['Import one or more original 3MF files from your Mac.', '从本机导入一份或多份 3MF 原件。'],
+  importHint: [
+    'Import one or more original 3MF files from your computer.',
+    '从本机导入一份或多份 3MF 原件。',
+  ],
   selectFiles: ['Choose files', '选择文件'],
   // Details
   working: ['Working files', '工作文件'],
@@ -83,7 +91,9 @@ export const messages = {
   other: ['Other projects', '其他工程'],
   viewCover: ['View cover', '查看封面'],
   pictureCount: ['{count} image | {count} images', '{count} 张展示图'],
-  folderHint: ['Open the model folder in Finder', '在 Finder 中打开模型目录'],
+  folderHint: windows
+    ? ['Open the model folder in File Explorer', '在文件资源管理器中打开模型目录']
+    : ['Open the model folder in Finder', '在 Finder 中打开模型目录'],
   folder: ['Open folder', '打开目录'],
   protected: ['Protected', '原件保护'],
   firstFork: [
@@ -115,5 +125,7 @@ export const messages = {
   indexed: ['Library index created', '已建立模型库索引'],
   saved: ['Saved', '已保存'],
   opened: ['Sent to Bambu Studio', '已交给 Bambu Studio 打开'],
-  revealed: ['Shown in Finder', '已在 Finder 中显示'],
-} as const
+  revealed: windows
+    ? ['Shown in File Explorer', '已在文件资源管理器中显示']
+    : ['Shown in Finder', '已在 Finder 中显示'],
+} as const satisfies Record<string, readonly [string, string]>

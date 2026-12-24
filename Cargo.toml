@@ -10,13 +10,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
-libc = "0.2"
 mime_guess = "2"
 quick-xml = "0.38"
 rmcp = { version = "0.8", features = ["server", "transport-io", "macros"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 rust-embed = { version = "8", features = ["debug-embed", "interpolate-folder-path"] }
-rustix = { version = "1", features = ["fs"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -29,6 +27,16 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 yaml-edit = "0.2"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Storage_FileSystem",
+    "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading",
+    "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

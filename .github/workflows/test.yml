@@ -1,0 +1,32 @@
+name: Test Forge3D
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Prepare the standalone binary
+        shell: pwsh
+        run: |
+          $binary = if ($IsWindows) { 'forge3d.exe' } else { 'forge3d' }
+          Copy-Item "target/release/$binary" .
+      - run: npx --no-install playwright-core install chromium
+        working-directory: web
+      - run: node web/smoke.mjs

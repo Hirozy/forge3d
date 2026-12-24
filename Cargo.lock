@@ -525,7 +525,6 @@ dependencies = [
  "clap",
  "hyper",
  "hyper-util",
- "libc",
  "mime_guess",
  "quick-xml",
  "rmcp",
@@ -543,6 +542,7 @@ dependencies = [
  "tower",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "yaml-edit",
  "zip",
 ]

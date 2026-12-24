@@ -1,64 +1,22 @@
+use crate::platform::fs::{Directory, open_root};
+pub use crate::platform::fs::{child_dir, child_file};
 use crate::{AppError, Result};
-use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-const DIR_FLAGS: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-
-fn check_name(name: &str) -> io::Result<()> {
-    if name.trim().is_empty()
-        || name.starts_with(['.', '~'])
-        || name.contains(['/', '\\', '\0', '\n', '\r'])
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Invalid path component",
-        ));
-    }
-    Ok(())
-}
-
-// A directory handle pins each parent while opening the next component. Never
-// follow links or pass the whole user-supplied relative path to openat.
-pub fn open_dir(root: &Path, rel: &str) -> io::Result<File> {
-    let mut current = File::from(fs::open(root, DIR_FLAGS, Mode::empty())?);
+// Each step is relative to a pinned parent. Never follow links or resolve an
+// entire untrusted relative path in one operation.
+pub fn open_dir(root: &Path, rel: &str) -> io::Result<Directory> {
+    let mut current = open_root(root)?;
     if !rel.is_empty() {
         for name in rel.split('/') {
             current = child_dir(&current, name)?;
         }
     }
     Ok(current)
-}
-
-pub fn child_dir(parent: &File, name: &str) -> io::Result<File> {
-    check_name(name)?;
-    Ok(fs::openat(parent, name, DIR_FLAGS, Mode::empty())?.into())
-}
-
-pub fn child_file(parent: &File, name: &str) -> io::Result<File> {
-    check_name(name)?;
-    let stat = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Expected a regular file",
-        ));
-    }
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let file = File::from(fs::openat(parent, name, flags, Mode::empty())?);
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Expected a regular file",
-        ));
-    }
-    Ok(file)
 }
 
 pub fn open_relative(root: &Path, rel: &str) -> io::Result<File> {
@@ -72,7 +30,7 @@ pub fn open_relative(root: &Path, rel: &str) -> io::Result<File> {
     child_file(&open_dir(root, parents)?, file)
 }
 
-pub fn read_metadata(dir: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+pub fn read_metadata(dir: &Directory, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
     let file = match child_file(dir, name) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -210,7 +168,10 @@ pub fn scalar(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink as symlink_file, symlink as symlink_dir};
+    #[cfg(windows)]
+    use std::os::windows::fs::{symlink_dir, symlink_file};
 
     #[test]
     fn protected_metadata() {
@@ -222,9 +183,16 @@ mod tests {
         assert_ne!(yaml_revision(Some(&[])), yaml_revision(None));
         assert!(read_metadata(&handle, "model.yaml", 100).unwrap().is_none());
         std::fs::write(other.path().join("source"), "name: test").unwrap();
-        symlink(other.path().join("source"), &path).unwrap();
+        // Windows may restrict creation of symbolic links. Exercise ordinary
+        // invalid directory/file paths even on those installations.
+        let link = symlink_file(other.path().join("source"), &path);
+        if cfg!(windows) && link.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+            std::fs::create_dir(&path).unwrap();
+        } else {
+            link.unwrap();
+            symlink_dir(other.path(), dir.path().join("linked")).unwrap();
+        }
         assert!(read_metadata(&handle, "model.yaml", 100).is_err());
-        symlink(other.path(), dir.path().join("linked")).unwrap();
         for bad in [
             "../x",
             "/source",

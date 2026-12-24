@@ -1,10 +1,9 @@
 use crate::metadata::{self, scalar};
+use crate::platform::fs::{Directory, Kind, Stat, list, stat};
 use crate::{AppError, FileEntry, Library, Model, Result, image, index};
 use chrono::{DateTime, Local, SecondsFormat, TimeZone};
-use rustix::fs::{self, AtFlags, Dir, FileType, Stat};
 use serde_yaml::{Mapping, Value};
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -51,34 +50,6 @@ type Cache = HashMap<String, Cached>;
 // data is cached; filesystem identity and user metadata are checked every time.
 static CACHES: LazyLock<Mutex<HashMap<PathBuf, Cache>>> = LazyLock::new(Mutex::default);
 
-fn list(dir: &File) -> io::Result<Vec<String>> {
-    let mut names = vec![];
-    for entry in Dir::read_from(dir)? {
-        let entry = entry?;
-        let name = entry
-            .file_name()
-            .to_str()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid UTF-8 filename"))?;
-        if !name.starts_with(['.', '~']) {
-            names.push(name.to_owned());
-        }
-    }
-    names.sort_unstable();
-    Ok(names)
-}
-
-fn stat(dir: &File, name: &str) -> io::Result<Stat> {
-    Ok(fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?)
-}
-
-fn same_file(a: &Stat, b: &Stat) -> bool {
-    a.st_dev == b.st_dev
-        && a.st_ino == b.st_ino
-        && a.st_mtime == b.st_mtime
-        && a.st_mtime_nsec == b.st_mtime_nsec
-        && a.st_size == b.st_size
-}
-
 // Existing index keys and HTTP snapshots use Go's RFC3339Nano, which trims
 // all trailing fractional zeroes rather than grouping them in threes.
 fn timestamp<T: TimeZone>(time: DateTime<T>) -> String {
@@ -91,8 +62,8 @@ fn timestamp<T: TimeZone>(time: DateTime<T>) -> String {
     out
 }
 
-fn inspect(dir: &File, name: &str, st: &Stat, f: &mut FileEntry, cached: &mut Cached) {
-    let identity = (st.st_dev as u64, st.st_ino);
+fn inspect(dir: &Directory, name: &str, st: &Stat, f: &mut FileEntry, cached: &mut Cached) {
+    let identity = st.id;
     let last = &cached.last;
     let unchanged = last.modified == f.modified
         && last.size == f.size
@@ -111,7 +82,7 @@ fn inspect(dir: &File, name: &str, st: &Stat, f: &mut FileEntry, cached: &mut Ca
     }
     let mut parse = || -> Result<()> {
         image::inspect_project(metadata::child_file(dir, name)?, f)?;
-        if !same_file(st, &stat(dir, name)?) {
+        if *st != stat(dir, name)? {
             return Err(AppError::new(
                 "IO_ERROR",
                 "The file is being written.",
@@ -132,7 +103,7 @@ fn inspect(dir: &File, name: &str, st: &Stat, f: &mut FileEntry, cached: &mut Ca
             reuse(f);
             let since = cached.failed_at.get_or_insert_with(Instant::now);
             if since.elapsed() < Duration::from_secs(4)
-                && (!last.path.is_empty() || Local::now().timestamp() - st.st_mtime < 4)
+                && (!last.path.is_empty() || Local::now().timestamp() - st.seconds < 4)
             {
                 f.warning = "Updating".into();
                 f.zh_warning = "正在更新".into();
@@ -145,7 +116,7 @@ fn inspect(dir: &File, name: &str, st: &Stat, f: &mut FileEntry, cached: &mut Ca
 }
 
 fn walk(
-    dir: &File,
+    dir: &Directory,
     prefix: &str,
     m: &mut Model,
     cache: &mut Cache,
@@ -155,8 +126,8 @@ fn walk(
         let rel = format!("{prefix}{name}");
         let mut visit = || -> io::Result<()> {
             let st = stat(dir, &name)?;
-            match FileType::from_raw_mode(st.st_mode) {
-                FileType::Directory => {
+            match st.kind {
+                Kind::Directory => {
                     return walk(
                         &metadata::child_dir(dir, &name)?,
                         &format!("{rel}/"),
@@ -165,20 +136,20 @@ fn walk(
                         complete,
                     );
                 }
-                FileType::RegularFile => (),
+                Kind::RegularFile => (),
                 _ => return Ok(()),
             }
             let group = file_group(&rel);
             if group.is_empty() {
                 return Ok(());
             }
-            let time = DateTime::from_timestamp(st.st_mtime, st.st_mtime_nsec as u32).ok_or_else(
-                || io::Error::new(io::ErrorKind::InvalidData, "Invalid file timestamp"),
-            )?;
+            let time = DateTime::from_timestamp(st.seconds, st.nanos).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "Invalid file timestamp")
+            })?;
             let mut file = FileEntry {
                 path: rel.clone(),
                 group: group.into(),
-                size: st.st_size as u64,
+                size: st.size,
                 modified: timestamp(time.with_timezone(&Local)),
                 ..Default::default()
             };
@@ -201,7 +172,7 @@ fn walk(
     Ok(())
 }
 
-fn read_doc(dir: &File, m: &mut Model) -> Mapping {
+fn read_doc(dir: &Directory, m: &mut Model) -> Mapping {
     let result = metadata::read_metadata(dir, "model.yaml", 1 << 20).and_then(|bytes| {
         m.revision = metadata::yaml_revision(bytes.as_deref());
         bytes
@@ -327,7 +298,7 @@ fn scan_library(root: &Path, persist: bool, rebuild: bool) -> Result<Library> {
         let Some((number, display)) = model_name(&name) else {
             continue;
         };
-        if FileType::from_raw_mode(stat(&dir, &name)?.st_mode) != FileType::Directory {
+        if stat(&dir, &name)?.kind != Kind::Directory {
             continue;
         }
         let mut m = Model {
@@ -403,10 +374,14 @@ fn scan_library(root: &Path, persist: bool, rebuild: bool) -> Result<Library> {
 #[cfg(test)]
 mod tests {
     use super::{rebuild, scan};
+    use crate::platform::fs::file_info;
     use crate::{SearchInput, image::image, index};
     use std::fs;
     use std::io::{Cursor, Write};
-    use std::os::unix::fs::{MetadataExt, symlink};
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as symlink;
     use std::path::Path;
     use tempfile::tempdir;
     use zip::{ZipWriter, write::SimpleFileOptions};
@@ -474,7 +449,11 @@ mod tests {
     fn preview_groups_and_media() {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
-        let dir = "034.暴风战斧 ";
+        let dir = if cfg!(windows) {
+            "034.暴风战斧"
+        } else {
+            "034.暴风战斧 "
+        };
         let url = "https://makerworld.cn/zh/models/123?x=+ab&y=2#profileId-336";
         put(
             root,
@@ -497,12 +476,19 @@ mod tests {
         for ignored in [
             "3D打印材料/secret.3mf",
             "ignored/secret.3mf",
-            "034.暴风战斧 /.hidden/a.3mf",
-            "034.暴风战斧 /~temp.3mf",
+            &format!("{dir}/.hidden/a.3mf"),
+            &format!("{dir}/~temp.3mf"),
         ] {
             put(root, ignored, &original);
         }
-        symlink(root, root.join(dir).join("link")).unwrap();
+        let cycle = symlink(root, root.join(dir).join("link"));
+        if !(cfg!(windows)
+            && cycle
+                .as_ref()
+                .is_err_and(|e| e.raw_os_error() == Some(1314)))
+        {
+            cycle.unwrap();
+        }
         let lib = scan(root, false).unwrap();
         assert!(!lib.indexed);
         assert_eq!(lib.models.len(), 1);
@@ -598,9 +584,10 @@ files:
         );
 
         let db = root.join(".forge3d/library.db");
-        let prev = fs::metadata(&db).unwrap();
+        let db_id = || file_info(&fs::File::open(&db).unwrap()).unwrap().id;
+        let prev = db_id();
         scan(root, true).unwrap();
-        assert_eq!(prev.ino(), fs::metadata(&db).unwrap().ino());
+        assert_eq!(prev, db_id());
         let cache = index::cached_projects(root).unwrap();
         assert_eq!(cache[0].0, file);
         assert_eq!(cache[0].1.pictures, 2);
@@ -679,10 +666,40 @@ files:
         let assets = root.join("003.安全/assets");
         fs::rename(&assets, root.join("003.安全/renamed")).unwrap();
         put(outside.path(), "cover.png", b"\x89PNG\r\n\x1a\nescaped");
-        symlink(outside.path(), &assets).unwrap();
+        let link = symlink(outside.path(), &assets);
+        if cfg!(windows) && link.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+            return;
+        }
+        link.unwrap();
         assert!(image(root, m, &m.files[0], "asset", 0).is_err());
         symlink(outside.path(), root.join(".forge3d")).unwrap();
         assert_eq!(scan(root, true).unwrap_err().code, "INVALID_PATH");
         assert!(!outside.path().join("library.db").exists());
+    }
+
+    // NTFS junctions are reparse points, but are not always reported as
+    // symlinks. Creating them does not require Developer Mode or admin rights.
+    #[cfg(windows)]
+    #[test]
+    fn reject_junctions_in_models_and_index() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("library");
+        fs::create_dir_all(root.join("001.A")).unwrap();
+        put(tmp.path(), "outside/source.3mf", project(&[1]));
+        for link in [r"library\001.A\working", r"library\.forge3d"] {
+            let output = std::process::Command::new("cmd.exe")
+                .current_dir(tmp.path())
+                .args(["/d", "/c", "mklink", "/J", link, "outside"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(tmp.path().join(link).join("source.3mf").exists());
+        }
+        let lib = scan(&root, false).unwrap();
+        assert!(lib.models[0].files.is_empty());
+        assert!(crate::metadata::open_relative(&root, "001.A/working/source.3mf").is_err());
+        assert!(!index::indexed(&root));
+        assert_eq!(scan(&root, true).unwrap_err().code, "INVALID_PATH");
+        assert!(!tmp.path().join("outside/library.db").exists());
     }
 }

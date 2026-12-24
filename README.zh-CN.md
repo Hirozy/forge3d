@@ -2,28 +2,54 @@
 
 [English](README.md) · **简体中文**
 
-Forge3D 在 Mac 上管理本地 3MF 模型库。按封面、名称或编号找到模型后，可以在 Finder 中定位文件，或用 Bambu Studio 编辑工作文件。想保留当前版本时，先用 Fork 创建独立副本。
+Forge3D 在 macOS 和 Windows 上管理本地 3MF 模型库。按封面、名称或编号找到模型后，可以在 Finder 或文件资源管理器中定位文件，也可以用 Bambu Studio 编辑工作文件。想保留当前版本时，先用 Fork 创建独立副本。
 
 ## 安装与启动
 
-模型库目录必须存在。程序依次采用 `--root`、`~/.config/forge3d/config.yaml` 中的 `root` 和默认目录 `~/Forge3D`。需要创建默认目录时，运行 `mkdir -p "$HOME/Forge3D"`。例如，模型存放在 `~/Forge3D/Models` 时，可在配置文件中填写 `root: ~/Forge3D/Models`，也可运行 `./forge3d --root "$HOME/Forge3D/Models" serve`。启动时不会改写配置或迁移文件。
+可执行文件已包含网页资源和 SQLite。在可执行文件所在的目录打开终端，按系统选择以下命令。第一条命令会在默认模型库目录不存在时创建它。
 
-已有 `forge3d` 可执行文件时，直接在它所在的目录运行 `./forge3d serve`。从源码构建需要 macOS 命令行开发工具、通过 rustup 安装的稳定版 Rust、Node.js 22.12 及以上版本和 npm。在项目根目录运行以下命令。
+**macOS**
 
 ```sh
-make build
+mkdir -p "$HOME/Forge3D"
 ./forge3d serve
 ```
 
-打开[本机图库](http://127.0.0.1:7331/)。服务只监听本机回环地址。端口被占用时可改用 `./forge3d serve --port 7332`。在终端按 `Ctrl+C` 停止服务。
+**Windows PowerShell**
 
-项目通过 [rust-toolchain.toml](rust-toolchain.toml) 选择稳定版 Rust。Cargo 会在需要时运行 `npm ci` 安装前端依赖，再用 Vite 构建 Vue 界面。也可以直接运行 `cargo build --release --locked`，生成的文件位于 `target/release/forge3d`。
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\Forge3D" | Out-Null
+.\forge3d.exe serve
+```
 
-构建后的 `forge3d` 已包含网页资源和 SQLite，无需单独启动前端。若要从任意目录运行，可将它复制到 `PATH` 中的目录，例如 `~/.local/bin/`，然后运行 `forge3d serve`。
-
-`forge3d serve` 和 `forge3d mcp` 默认以 `~/Forge3D` 为工作目录。如果该目录不存在，进程沿用启动时所在的目录。CLI 导入文件的相对路径始终以调用命令时的目录为准。
+打开[本机图库](http://127.0.0.1:7331/)。服务只监听本机回环地址。端口被占用时，可在启动命令末尾加上 `--port 7332`。在终端按 `Ctrl+C` 停止服务。
 
 **首次打开未建索引的库时，网页仅预览。** 确认目录后再选择「建立索引」。此操作创建 `.forge3d/library.db`，不移动原件，也不批量生成 `model.yaml`。已有索引的库会自动刷新。
+
+### 模型库与 Bambu Studio 设置
+
+| 设置 | macOS | Windows |
+| --- | --- | --- |
+| 默认工作目录 | `~/Forge3D` | `%USERPROFILE%\Forge3D` |
+| 配置文件（可选） | `~/.config/forge3d/config.yaml` | `%USERPROFILE%\.config\forge3d\config.yaml` |
+| 自动查找 Bambu Studio | 由系统按应用名查找 | 先查注册表，再查 `%ProgramFiles%\Bambu Studio\bambu-studio.exe` |
+
+模型库目录必须存在。程序依次采用 `--root`、配置文件中的 `root` 和默认工作目录。`serve` 和 `mcp` 启动时会进入默认工作目录。如果目录不存在，进程沿用启动时所在的目录。CLI 导入文件的相对路径以调用命令时的目录为准。启动时不会改写配置或迁移文件。
+
+例如，在 Windows 上，模型放在默认工作目录下的 `Models` 子目录，Bambu Studio 安装在 D 盘，可以这样配置。两项都可以省略。两个系统都可在配置中用 `~` 指代用户主目录。
+
+```yaml
+root: ~/Forge3D/Models
+bambu_studio: 'D:\Apps\Bambu Studio\bambu-studio.exe'
+```
+
+macOS 上的 `bambu_studio` 可填写应用路径，例如 `/Applications/BambuStudio.app`。手动指定的路径优先。如果路径无效，请修正或删除这一项，然后重新打开已有副本。
+
+### 从源码构建
+
+两个系统都需要通过 rustup 安装稳定版 Rust，并安装 Node.js 22.12 或更高版本和 npm。macOS 需要命令行开发工具。Windows 使用 MSVC 版 Rust，还需要安装 Visual Studio 生成工具，勾选「使用 C++ 的桌面开发」和 Windows SDK。
+
+在项目根目录运行 `cargo build --release --locked`。Cargo 会按需运行 `npm ci` 安装前端依赖，再用 Vite 构建 Vue 界面。生成的可执行文件位于 `target/release/`，可复制到常用目录或 `PATH` 中的目录。macOS 也可以运行 `make build`，构建后会自动把程序复制到项目根目录。
 
 ## 界面语言
 
@@ -36,14 +62,16 @@ make build
 空库建好索引后，选择「导入模型」，填写模型名称并选取一个或多个本机 3MF 文件。Forge3D 分配下一个编号，将原件复制到新模型的 `originals/` 目录。已有模型可按名称、编号、作者或标签搜索，也可按分类和收藏筛选。
 
 1. 在图库中打开模型，查看原始文件和工作文件。封面和打印盘预览来自工程内嵌图片，参数不同的工程也可能显示相同的图片，请核对文件名。
-2. 对原件或已有工作文件执行 Fork，输入副本文件名。可以在创建后打开 Bambu Studio、在 Finder 中显示副本，或仅创建文件。
-3. 在 Bambu Studio 中编辑并按 `⌘S` 保存。网页会自动刷新。另存到同一模型的 `working/` 目录后，新文件也会出现在列表中。
+2. 对原件或已有工作文件执行 Fork，输入副本文件名。可以在创建后打开 Bambu Studio、在系统文件管理器中显示副本，或仅创建文件。
+3. 在 Bambu Studio 中编辑。macOS 按 `⌘S` 保存，Windows 按 `Ctrl+S` 保存。网页会自动刷新。另存到同一模型的 `working/` 目录后，新文件也会出现在列表中。
 
 点击工程缩略图可查看各打印盘的预览图。工程中有作者提供的展示图时，也可在模型详情页浏览。将常用的工作文件设为推荐文件后，可从图库直接打开它。
 
-Forge3D 只把工作文件交给 Bambu Studio 编辑，不修改原件的系统权限。通过 Finder 自行打开原件后仍可覆盖它。**Fork 只复制已经保存到磁盘的内容。** 覆盖工作文件前若要保留旧版，请先创建副本。程序没有自动快照或回滚功能。
+Forge3D 只把工作文件交给 Bambu Studio 编辑，不修改原件的系统权限。通过 Finder 或文件资源管理器自行打开原件后仍可覆盖它。**Fork 只复制已经保存到磁盘的内容。** 覆盖工作文件前若要保留旧版，请先创建副本。程序没有自动快照或回滚功能。
 
 ## 用临时库试用命令行
+
+在 PowerShell 中，先用 `$demo = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))` 创建临时目录，跳过示例中的 `mktemp` 命令，并把 `./forge3d` 换成 `.\forge3d.exe`。
 
 将下方示例路径换成本机已有的 3MF 文件。首次导入会把原件复制到临时库中的 `001.样例/originals/`，下载目录中的原件保持不变。
 
@@ -77,11 +105,13 @@ CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用�
 | 模型目录及其子目录（包括 `assets/`）中的图片和视频 | 附件 |
 | `model.yaml` | 按需保存人工信息、推荐文件和 Fork 来源 |
 
+在两个系统上，YAML、CLI、MCP 和 HTTP 中的模型内路径都用正斜杠分隔，例如 `working/配色试验.3mf`。Windows 会跳过目录联接等重解析点，拒绝保留设备名和备用数据流。首次在 Windows 上编辑模型库时，程序会在库根目录创建隐藏文件 `.forge3d-write.lock`，用于协调多个进程的写入。退出后可保留该文件。
+
 备份时保留每个模型的完整目录，包括 `model.yaml`。Forge3D 从该文件读取模型名称和来源链接。未设置名称时，程序使用去掉编号前缀的目录名。运行 `library rebuild` 可重建 SQLite 索引。
 
 ## 接入 MCP 和 HTTP API
 
-Codex 可通过标准输入输出启动 MCP 服务。将示例中的 `command` 换成可执行文件的绝对路径，再添加到本机 Codex 配置中。以下配置沿用本机的模型库设置。
+Codex 可通过标准输入输出启动 MCP 服务。将示例中的 `command` 换成可执行文件的绝对路径，再添加到本机 Codex 配置中。以下配置沿用本机的模型库设置。在 Windows 上可用单引号包裹路径，例如 `command = 'C:\Tools\forge3d.exe'`。
 
 ```toml
 [mcp_servers.forge3d]
@@ -108,12 +138,12 @@ args = ["mcp"]
 
 Fork 使用模型内的相对路径 `source` 和 `target`。可选参数 `after` 默认为 `none`，也可传 `open` 或 `reveal`。收到 `TARGET_EXISTS` 时另选文件名。若结果中 `created` 为 `true`，副本已保存在返回的 `path`，打开失败时只需重试打开。
 
-打开工程时省略 `path`，程序只尝试打开推荐工作文件。若未指定推荐文件或文件已缺失，程序返回 `NO_PREFERRED_FILE`。在 Finder 中定位时省略 `path`，程序会打开模型目录。
+打开工程时省略 `path`，程序只尝试打开推荐工作文件。若未指定推荐文件或文件已缺失，程序返回 `NO_PREFERRED_FILE`。定位文件时省略 `path`，程序会打开模型目录。
 
 ## 开发与验证
 
-运行 `make test` 检查 Rust 代码格式、执行单元测试和集成测试，并运行 Clippy 静态检查。前端源码有改动时，Cargo 会自动检查前端类型并构建网页。要单独构建前端，可运行 `make ui`。文件写入测试使用临时目录，调用 macOS 应用的测试使用替身。修改前端后重新执行 `make build`，再重启服务，让可执行文件使用最新的网页资源。
+两个系统都可运行 `cargo fmt --all -- --check`、`cargo test --locked` 和 `cargo clippy --locked --all-targets -- -D warnings`。macOS 也可直接运行 `make test`。文件写入测试使用临时目录，桌面操作测试检查启动参数，不打开真实应用。修改前端后请重新构建程序并重启服务。
 
-运行 `make smoke` 可在临时库中使用无头 Chromium 验证中英文界面的桌面和手机布局。测试会检查切换语言和保存偏好设置的效果，并验证搜索、建索引、Fork、另存为、编辑信息、收藏和导入流程。测试会自行启动本机服务，结束后关闭并清理临时库。若缺少对应的 Chromium，先运行 `make build`，再运行 `web/node_modules/.bin/playwright-core install chromium`。
+把发布版可执行文件复制到项目根目录，运行 `node web/smoke.mjs`，即可在无头 Chromium 中验证中英文网页的桌面和手机布局。macOS 也可运行 `make smoke`。若缺少浏览器，先在 `web/` 目录运行 `npx --no-install playwright-core install chromium`。测试会自行启动本机服务，验证语言切换、搜索、建索引、Fork、另存为、编辑信息、收藏和导入，结束后清理临时库。
 
 要验证外部保存，可在上述临时库中修改副本，检查保存后文件数是否保持不变，再另存为新文件并确认列表新增一项。最后重建索引，检查推荐文件及副本来源是否保留。

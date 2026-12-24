@@ -1,19 +1,19 @@
 use crate::actions::{Document, check_url, refresh_model};
-use crate::lock::{copy_checked, lock_library, publish_new, valid_relative};
-use crate::metadata::{child_dir, open_dir, yaml_revision};
+use crate::lock::{copy_checked, lock_directory, publish_new};
+use crate::metadata::{child_dir, open_dir, open_relative, yaml_revision};
+use crate::platform::fs::{Directory, valid_component};
 use crate::scan::scan;
 use crate::{AppError, Library, Model, Result};
-use std::fs::{self, File};
+use std::fs;
 use std::io::Seek;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
-fn import_source(dir: &File, path: &Path) -> Result<()> {
+fn import_source(dir: &Directory, path: &Path) -> Result<()> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .filter(|name| valid_relative(name) && name.to_ascii_lowercase().ends_with(".3mf"))
+        .filter(|name| valid_component(name) && name.to_ascii_lowercase().ends_with(".3mf"))
         .ok_or_else(|| {
             AppError::new(
                 "INVALID_PATH",
@@ -21,17 +21,24 @@ fn import_source(dir: &File, path: &Path) -> Result<()> {
                 "请选择 3MF 原件",
             )
         })?;
-    if !path.symlink_metadata()?.is_file() {
-        return Err(AppError::new(
-            "INVALID_PATH",
-            format!("The original must be a regular file. {name}"),
-            format!("原件必须是普通文件 {name}"),
-        ));
-    }
-    let mut src = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+    // CLI paths can be relative to the current directory. Re-open through
+    // the same checked path after copying to detect an external replacement.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let open = || open_relative(parent, name);
+    let mut src = open().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::InvalidInput {
+            AppError::new(
+                "INVALID_PATH",
+                format!("The original must be a regular file. {name}"),
+                format!("原件必须是普通文件 {name}"),
+            )
+        } else {
+            err.into()
+        }
+    })?;
     {
         let archive = ZipArchive::new(&mut src).map_err(|_| {
             AppError::new(
@@ -52,7 +59,7 @@ fn import_source(dir: &File, path: &Path) -> Result<()> {
         }
     }
     src.rewind()?;
-    copy_checked(&mut src, dir, name, || path.symlink_metadata())
+    copy_checked(&mut src, dir, name, open)
 }
 
 fn next_number(lib: &Library) -> Result<String> {
@@ -82,7 +89,7 @@ fn next_number(lib: &Library) -> Result<String> {
 
 pub fn import_model(root: &Path, name: &str, link: &str, paths: &[PathBuf]) -> Result<Model> {
     let name = name.trim();
-    if name.contains('/') || !valid_relative(name) || paths.is_empty() {
+    if !valid_component(name) || paths.is_empty() {
         return Err(AppError::new(
             "INVALID_ARGUMENT",
             "Enter a valid model name and select at least one original 3MF file.",
@@ -92,6 +99,7 @@ pub fn import_model(root: &Path, name: &str, link: &str, paths: &[PathBuf]) -> R
     check_url(link)?;
     // Stage privately, without holding the library lock during large uploads.
     // Only a complete model can become visible to a concurrent scan.
+    let library = open_dir(root, "")?;
     let stage = tempfile::Builder::new()
         .prefix(".forge3d-import-")
         .tempdir_in(root)?;
@@ -101,7 +109,8 @@ pub fn import_model(root: &Path, name: &str, link: &str, paths: &[PathBuf]) -> R
     for path in paths {
         import_source(&originals, path)?;
     }
-    let lock = lock_library(root)?;
+    drop(originals);
+    let lock = lock_directory(library)?;
     let number = next_number(&scan(root, false)?)?;
     let m = Model {
         dir: format!("{number}.{name}"),
@@ -113,6 +122,9 @@ pub fn import_model(root: &Path, name: &str, link: &str, paths: &[PathBuf]) -> R
     doc.fields.insert("name".into(), name.into());
     doc.fields.insert("url".into(), link.into());
     doc.save(&dir, &m)?;
+    // A pinned Windows directory handle deliberately disallows deletion
+    // or renaming. Only the library handle is needed for publication.
+    drop(dir);
     let staging_name = stage
         .path()
         .file_name()
@@ -220,5 +232,36 @@ mod tests {
         }
         assert_eq!(fs::read(path).unwrap(), content);
         assert!(!crate::index::indexed(root));
+    }
+
+    #[test]
+    fn import_rejects_links_and_invalid_names() {
+        let (tmp, dir) = fixture();
+        let source = dir.join(ORIGINAL);
+        let content = fs::read(&source).unwrap();
+        for name in ["../escape", "part/sub", r"folder\name", ".hidden"] {
+            let err =
+                import_model(tmp.path(), name, "", std::slice::from_ref(&source)).unwrap_err();
+            assert_eq!(err.code, "INVALID_ARGUMENT");
+        }
+        #[cfg(windows)]
+        for name in ["NUL.3mf", "file.3mf:stream.3mf", "COM1.3mf", "x?.3mf"] {
+            let err = import_model(tmp.path(), "test", "", &[dir.join(name)]).unwrap_err();
+            assert_eq!(err.code, "INVALID_PATH");
+        }
+        let linked = dir.join("alias.3mf");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&source, &linked).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_file(&source, &linked) {
+            // Some Windows hosts disable symlink creation for non-admin users.
+            if e.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("{e}");
+        }
+        assert!(import_model(tmp.path(), "test", "", &[linked]).is_err());
+        assert_eq!(fs::read(source).unwrap(), content);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 }

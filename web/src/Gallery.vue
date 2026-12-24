@@ -20,6 +20,7 @@ import {
 } from 'lucide-vue-next'
 import Preview from './Preview.vue'
 import { t, locale } from './i18n'
+import { windows } from './messages'
 import { recall, remember } from './preferences'
 import {
   library,
@@ -149,7 +150,7 @@ onUnmounted(() => {
         <button v-if="query" class="icon" :aria-label="t('clearSearch')" @click="query = ''">
           <X :size="16" />
         </button>
-        <kbd v-else>⌘ K</kbd>
+        <kbd v-else>{{ windows ? 'Ctrl K' : '⌘ K' }}</kbd>
       </div>
       <div class="popup-anchor filters">
         <button

@@ -1,17 +1,16 @@
 use crate::index::indexed;
 use crate::lock::{copy_checked, exists, lock_library, publish, valid_relative, work_dir};
 use crate::metadata::{
-    open_dir, open_relative, parse_model_metadata, read_metadata, yaml_revision,
+    child_dir, child_file, open_dir, open_relative, parse_model_metadata, read_metadata,
+    yaml_revision,
 };
+use crate::platform::fs::{Directory, file_info};
 use crate::scan::scan;
 use crate::{AppError, FileEntry, ForkRequest, ForkResult, Model, Patch, Result, details};
 use serde_yaml::{Mapping, Value};
-use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::process::Command;
 use uuid::Uuid;
 
 pub(crate) fn check_url(value: &str) -> Result<()> {
@@ -30,7 +29,7 @@ pub(crate) fn check_url(value: &str) -> Result<()> {
     }
 }
 
-fn model_dir(root: &Path, m: &Model) -> Result<File> {
+fn model_dir(root: &Path, m: &Model) -> Result<Directory> {
     open_dir(root, &m.dir).map_err(|_| {
         AppError::new(
             "INVALID_PATH",
@@ -66,7 +65,14 @@ pub(crate) fn refresh_model(root: &Path, number: &str) -> Result<Model> {
     }
 }
 
-fn action_file<'a>(root: &Path, m: &'a Model, path: &str) -> Result<(&'a FileEntry, File)> {
+struct ActionFile<'a> {
+    entry: &'a FileEntry,
+    file: File,
+    // Keep the checked parent pinned until the copy or handoff is complete.
+    _parent: Directory,
+}
+
+fn action_file<'a>(dir: &Directory, m: &'a Model, path: &str) -> Result<ActionFile<'a>> {
     let invalid = || {
         AppError::new(
             "INVALID_PATH",
@@ -77,7 +83,17 @@ fn action_file<'a>(root: &Path, m: &'a Model, path: &str) -> Result<(&'a FileEnt
     if !valid_relative(path) {
         return Err(invalid());
     }
-    let file = open_relative(root, &format!("{}/{path}", m.dir)).map_err(|e| {
+    let open = || -> io::Result<(Directory, File)> {
+        let mut parts = path.split('/');
+        let name = parts.next_back().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut parent = dir.try_clone()?;
+        for part in parts {
+            parent = child_dir(&parent, part)?;
+        }
+        let file = child_file(&parent, name)?;
+        Ok((parent, file))
+    };
+    let (parent, file) = open().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             AppError::new(
                 "NOT_FOUND",
@@ -91,10 +107,14 @@ fn action_file<'a>(root: &Path, m: &'a Model, path: &str) -> Result<(&'a FileEnt
     if !file.metadata()?.is_file() {
         return Err(invalid());
     }
-    Ok((m.find(path)?, file))
+    Ok(ActionFile {
+        entry: m.find(path)?,
+        file,
+        _parent: parent,
+    })
 }
 
-fn target_conflict(dir: &File, target: &str) -> AppError {
+fn target_conflict(dir: &Directory, target: &str) -> AppError {
     let mut e = AppError::new(
         "TARGET_EXISTS",
         format!("A file already exists at {target}."),
@@ -121,8 +141,8 @@ fn commit_fork(root: &Path, number: &str, r: ForkRequest) -> Result<ForkResult> 
     let m = details(root, number)?;
     let model = model_dir(root, &m)?;
     ensure_writable(&m)?;
-    let (entry, mut source) = action_file(root, &m, &r.source)?;
-    if !entry.project() {
+    let mut source = action_file(&model, &m, &r.source)?;
+    if !source.entry.project() {
         return Err(AppError::new(
             "INVALID_PATH",
             "Choose a 3MF project.",
@@ -137,8 +157,8 @@ fn commit_fork(root: &Path, number: &str, r: ForkRequest) -> Result<ForkResult> 
     if exists(&dest, name)? {
         return Err(target_conflict(&dest, &r.target));
     }
-    copy_checked(&mut source, &dest, name, || {
-        open_relative(root, &format!("{}/{}", m.dir, r.source))?.metadata()
+    copy_checked(&mut source.file, &dest, name, || {
+        open_relative(root, &format!("{}/{}", m.dir, r.source))
     })
     .map_err(|err| {
         if err.code == "TARGET_EXISTS" {
@@ -177,14 +197,14 @@ fn commit_fork(root: &Path, number: &str, r: ForkRequest) -> Result<ForkResult> 
 }
 
 pub fn fork(root: &Path, number: &str, r: ForkRequest) -> Result<ForkResult> {
-    fork_with(root, number, r, open_macos)
+    fork_with(root, number, r, crate::platform::launch)
 }
 
 fn fork_with(
     root: &Path,
     number: &str,
     mut r: ForkRequest,
-    open: impl FnOnce(&[OsString]) -> io::Result<()>,
+    open: impl FnOnce(&Path, Launch) -> Result<()>,
 ) -> Result<ForkResult> {
     if r.after.is_empty() {
         r.after = "none".into();
@@ -223,16 +243,14 @@ fn fork_with(
 }
 
 pub fn launch(root: &Path, number: &str, path: &str, action: &str) -> Result<()> {
-    launch_with(root, number, path, action, open_macos)
+    launch_with(root, number, path, action, crate::platform::launch)
 }
 
-fn open_macos(args: &[OsString]) -> io::Result<()> {
-    let result = Command::new("/usr/bin/open").args(args).output()?;
-    if result.status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(result.status.to_string()))
-    }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Launch {
+    Open,
+    RevealFile,
+    RevealFolder,
 }
 
 fn launch_with(
@@ -240,7 +258,7 @@ fn launch_with(
     number: &str,
     path: &str,
     action: &str,
-    open: impl FnOnce(&[OsString]) -> io::Result<()>,
+    open: impl FnOnce(&Path, Launch) -> Result<()>,
 ) -> Result<()> {
     if !matches!(action, "open" | "reveal") {
         return Err(AppError::new(
@@ -250,7 +268,7 @@ fn launch_with(
         ));
     }
     let m = details(root, number)?;
-    let _dir = model_dir(root, &m)?;
+    let dir = model_dir(root, &m)?;
     let preferred = action == "open" && path.is_empty();
     let path = if preferred {
         m.preferred.as_str()
@@ -258,54 +276,37 @@ fn launch_with(
         path
     };
     let mut full = std::path::absolute(root)?.join(&m.dir);
-    let mut args = Vec::<OsString>::new();
-    if !path.is_empty() || preferred {
-        let target = action_file(root, &m, path);
-        if preferred && !matches!(&target, Ok((f,_)) if f.group=="working") {
-            return Err(AppError::new(
-                "NO_PREFERRED_FILE",
-                "Choose a valid preferred working file first.",
-                "请先选择一个有效的推荐工作文件",
-            ));
-        }
-        let (entry, file) = target?;
-        full.push(path);
-        if action == "open" {
-            if entry.group != "working" {
-                return Err(AppError::new(
-                    "INVALID_PATH",
-                    "Only working files can be edited. Create a copy first.",
-                    "只能编辑工作文件，请先创建副本",
-                ));
-            }
-            if file.metadata()?.nlink() > 1 {
-                return Err(AppError::new(
-                    "INVALID_PATH",
-                    "The file has hard links. Create an independent copy first.",
-                    "文件有硬链接，请先创建独立副本",
-                ));
-            }
-            args.extend(["-a".into(), "BambuStudio".into()]);
-        } else {
-            args.push("-R".into());
-        }
+    if path.is_empty() && !preferred {
+        return open(&full, Launch::RevealFolder);
     }
-    args.push(full.into_os_string());
-    open(&args).map_err(|e| {
-        if action == "open" {
-            AppError::new(
-                "LAUNCH_FAILED",
-                format!("Could not start Bambu Studio. Check that it is installed. {e}"),
-                format!("无法启动 Bambu Studio，请确认已安装应用。{e}"),
-            )
-        } else {
-            AppError::new(
-                "LAUNCH_FAILED",
-                format!("Could not reveal the file in Finder. {e}"),
-                format!("无法在 Finder 中显示。{e}"),
-            )
-        }
-    })
+    let target = action_file(&dir, &m, path);
+    if preferred && !matches!(&target, Ok(f) if f.entry.group == "working") {
+        return Err(AppError::new(
+            "NO_PREFERRED_FILE",
+            "Choose a valid preferred working file first.",
+            "请先选择一个有效的推荐工作文件",
+        ));
+    }
+    let target = target?;
+    full.extend(path.split('/'));
+    if action == "reveal" {
+        return open(&full, Launch::RevealFile);
+    }
+    if target.entry.group != "working" {
+        return Err(AppError::new(
+            "INVALID_PATH",
+            "Only working files can be edited. Create a copy first.",
+            "只能编辑工作文件，请先创建副本",
+        ));
+    }
+    if file_info(&target.file)?.links > 1 {
+        return Err(AppError::new(
+            "INVALID_PATH",
+            "The file has hard links. Create an independent copy first.",
+            "文件有硬链接，请先创建独立副本",
+        ));
+    }
+    open(&full, Launch::Open)
 }
 
 fn ensure_writable(m: &Model) -> Result<()> {
@@ -330,7 +331,7 @@ fn revision_conflict(m: &Model) -> AppError {
     )
 }
 
-fn check_revision(dir: &File, m: &Model) -> Result<Option<Vec<u8>>> {
+fn check_revision(dir: &Directory, m: &Model) -> Result<Option<Vec<u8>>> {
     let bytes = read_metadata(dir, "model.yaml", 1 << 20)?;
     if yaml_revision(bytes.as_deref()) != m.revision {
         return Err(revision_conflict(m));
@@ -361,7 +362,7 @@ fn edit_value(value: &Value) -> Result<yaml_edit::YamlNode> {
 }
 
 impl Document {
-    fn read(dir: &File, m: &Model) -> Result<Self> {
+    fn read(dir: &Directory, m: &Model) -> Result<Self> {
         ensure_writable(m)?;
         let original = check_revision(dir, m)?;
         let fields = original
@@ -421,7 +422,7 @@ impl Document {
         Ok(yaml.to_string())
     }
 
-    pub fn save(mut self, dir: &File, m: &Model) -> Result<()> {
+    pub fn save(mut self, dir: &Directory, m: &Model) -> Result<()> {
         self.fields
             .entry("schema_version".into())
             .or_insert(1.into());
@@ -465,7 +466,7 @@ impl Document {
     }
 }
 
-fn record_fork(dir: &File, m: &Model, result: &ForkResult) -> Result<()> {
+fn record_fork(dir: &Directory, m: &Model, result: &ForkResult) -> Result<()> {
     let mut doc = Document::read(dir, m)?;
     let value = doc.fields.entry("files".into()).or_insert(Value::Null);
     if value.is_null() {
@@ -498,8 +499,8 @@ pub fn update(root: &Path, number: &str, p: Patch) -> Result<Model> {
         check_url(link)?;
     }
     if let Some(path) = p.preferred.as_deref().filter(|p| !p.is_empty()) {
-        let (file, _) = action_file(root, &m, path)?;
-        if file.group != "working" {
+        let file = action_file(&dir, &m, path)?;
+        if file.entry.group != "working" {
             return Err(AppError::new(
                 "INVALID_PATH",
                 "The preferred file must be a working file.",
@@ -508,8 +509,8 @@ pub fn update(root: &Path, number: &str, p: Patch) -> Result<Model> {
         }
     }
     if let Some(path) = p.cover.as_deref().filter(|p| !p.is_empty()) {
-        let (file, _) = action_file(root, &m, path)?;
-        if file.group != "image" && !file.project() {
+        let file = action_file(&dir, &m, path)?;
+        if file.entry.group != "image" && !file.entry.project() {
             return Err(AppError::new(
                 "INVALID_PATH",
                 "Choose an image or a project for the cover.",
@@ -537,7 +538,8 @@ pub(crate) mod tests {
     use super::*;
     use std::fs;
     use std::io::Write;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::PathBuf;
     use tempfile::{TempDir, tempdir};
     use zip::{ZipWriter, write::SimpleFileOptions};
@@ -545,7 +547,11 @@ pub(crate) mod tests {
     pub const ORIGINAL: &str = "Stormbreaker + V2.3MF";
     pub fn fixture() -> (TempDir, PathBuf) {
         let tmp = tempdir().unwrap();
-        let dir = tmp.path().join("034.暴风战斧 ");
+        let dir = tmp.path().join(if cfg!(windows) {
+            "034.暴风战斧"
+        } else {
+            "034.暴风战斧 "
+        });
         fs::create_dir(&dir).unwrap();
         let mut zip = ZipWriter::new(File::create(dir.join(ORIGINAL)).unwrap());
         zip.start_file("3D/3dmodel.model", SimpleFileOptions::default())
@@ -563,7 +569,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn deny_open(_: &[OsString]) -> io::Result<()> {
+    fn deny_open(_: &Path, _: Launch) -> Result<()> {
         panic!("unexpected GUI invocation")
     }
 
@@ -584,8 +590,8 @@ pub(crate) mod tests {
         let target = dir.join(&req.target);
         let before = fs::read(dir.join(ORIGINAL)).unwrap();
         let mut calls = Vec::new();
-        let mut capture = |args: &[OsString]| {
-            calls.push(args.to_vec());
+        let mut capture = |path: &Path, action: Launch| {
+            calls.push((action, path.to_path_buf()));
             Ok(())
         };
         let res = fork_with(root, "034", req.clone(), &mut capture).unwrap();
@@ -638,9 +644,9 @@ pub(crate) mod tests {
         assert_eq!(
             calls,
             vec![
-                vec![OsString::from("-R"), target.clone().into_os_string()],
-                vec!["-a".into(), "BambuStudio".into(), target.into_os_string()],
-                vec![dir.into_os_string()]
+                (Launch::RevealFile, target.clone()),
+                (Launch::Open, target),
+                (Launch::RevealFolder, dir)
             ]
         );
     }
@@ -650,8 +656,13 @@ pub(crate) mod tests {
         let (tmp, dir) = fixture();
         let mut r = request("working/副本.3mf");
         r.after = "open".into();
-        let res = fork_with(tmp.path(), "034", r.clone(), |_| {
-            Err(io::Error::other("unavailable"))
+        let res = fork_with(tmp.path(), "034", r.clone(), |_, action| {
+            assert_eq!(action, Launch::Open);
+            Err(AppError::new(
+                "LAUNCH_FAILED",
+                "Could not start Bambu Studio.",
+                "无法启动 Bambu Studio",
+            ))
         })
         .unwrap();
         assert!(res.created);
@@ -668,16 +679,12 @@ pub(crate) mod tests {
     #[test]
     fn confinement() {
         let (tmp, dir) = fixture();
-        let outside = tempdir().unwrap();
-        symlink(outside.path(), dir.join("X2D")).unwrap();
-        symlink(ORIGINAL, dir.join("alias.3mf")).unwrap();
         for bad in [
             "foo.3mf",
             "originals/test.3mf",
             "/tmp/blocked.3mf",
             "working/../x.3mf",
             "working/a.txt",
-            "X2D/escape.3mf",
             "working/.hidden.3mf",
             "working//a.3mf",
             ORIGINAL,
@@ -688,10 +695,6 @@ pub(crate) mod tests {
                 "{bad}"
             );
         }
-        let mut r = request("working/a.3mf");
-        r.source = "alias.3mf".into();
-        assert_eq!(fork(tmp.path(), "034", r).unwrap_err().code, "INVALID_PATH");
-        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
         assert!(!dir.join("model.yaml").exists());
         fs::create_dir(dir.join("working")).unwrap();
         fs::hard_link(dir.join(ORIGINAL), dir.join("working/linked.3mf")).unwrap();
@@ -701,6 +704,58 @@ pub(crate) mod tests {
                 .code,
             "INVALID_PATH"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reject_windows_paths_before_copy() {
+        let (tmp, dir) = fixture();
+        for path in [
+            "working/C:/escape.3mf",
+            "working/file:stream.3mf",
+            "working/bad. /test.3mf",
+            "working/NUL.3mf",
+            "working/Con.3mf",
+            r"working/..\outside.3mf",
+        ] {
+            assert_eq!(
+                fork(tmp.path(), "034", request(path)).unwrap_err().code,
+                "INVALID_PATH",
+                "{path}"
+            );
+        }
+        assert!(!dir.join("working").exists());
+        assert!(!dir.join("model.yaml").exists());
+    }
+
+    #[test]
+    fn reject_symlinked_targets_and_sources() {
+        #[cfg(unix)]
+        use std::os::unix::fs::{symlink as symlink_dir, symlink as symlink_file};
+        #[cfg(windows)]
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+
+        let (tmp, dir) = fixture();
+        let outside = tempdir().unwrap();
+        let link = symlink_dir(outside.path(), dir.join("X2D"));
+        // Windows only grants symbolic-link creation to elevated processes
+        // or users who opted into Developer Mode.
+        #[cfg(windows)]
+        if link.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+            return;
+        }
+        link.unwrap();
+        symlink_file(ORIGINAL, dir.join("alias.3mf")).unwrap();
+        let mut alias = request("working/a.3mf");
+        alias.source = "alias.3mf".into();
+        for req in [request("X2D/escape.3mf"), alias] {
+            assert_eq!(
+                fork(tmp.path(), "034", req).unwrap_err().code,
+                "INVALID_PATH"
+            );
+        }
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+        assert!(!dir.join("model.yaml").exists());
     }
 
     #[test]
@@ -730,7 +785,7 @@ pub(crate) mod tests {
         let (_tmp, dir) = fixture();
         let mut src = File::open(dir.join(ORIGINAL)).unwrap();
         let out = tempdir().unwrap();
-        let dst = File::open(out.path()).unwrap();
+        let dst = open_dir(out.path(), "").unwrap();
         let err = copy_checked(&mut src, &dst, ORIGINAL, || {
             Err(io::ErrorKind::NotFound.into())
         })
@@ -748,6 +803,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_only_and_partial_success() {
         let (tmp, dir) = fixture();
@@ -771,6 +827,37 @@ pub(crate) mod tests {
         assert_eq!(
             fs::read(dir.join(ORIGINAL)).unwrap(),
             fs::read(dir.join(r.target)).unwrap()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn metadata_held_by_an_editor_does_not_undo_a_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let (tmp, dir) = fixture();
+        let yaml = dir.join("model.yaml");
+        let original = "schema_version: 1\nnumber: '034'\nname: Example\n";
+        fs::write(&yaml, original).unwrap();
+        // Reading is allowed, but the editor denies replacement of its file.
+        let _held = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&yaml)
+            .unwrap();
+        let req = request("working/副本.3mf");
+        let result = fork(tmp.path(), "034", req.clone()).unwrap();
+        assert!(result.created && result.path == req.target);
+        assert!(result.warnings.iter().any(|w| w.contains("source")));
+        assert_eq!(fs::read_to_string(&yaml).unwrap(), original);
+        assert_eq!(
+            fs::read(dir.join(result.path)).unwrap(),
+            fs::read(dir.join(ORIGINAL)).unwrap()
+        );
+        assert_eq!(
+            fork(tmp.path(), "034", req).unwrap_err().code,
+            "TARGET_EXISTS"
         );
     }
 

@@ -1,28 +1,93 @@
 //! The index is an expendable snapshot. Authoritative names, tags and fork
 //! relationships always come from files on disk. Keep the original Go schema.
+#[cfg(windows)]
+use crate::platform::fs::{file_info, is_reparse_point, open_root};
 use crate::{AppError, FileEntry, Library, Result};
 use rusqlite::{Connection, OpenFlags, params};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 const DIR: &str = ".forge3d";
 const DB: &str = "library.db";
 
+#[cfg(unix)]
 pub fn indexed(root: &Path) -> bool {
     let dir = root.join(DIR);
     dir.symlink_metadata().is_ok_and(|st| st.is_dir())
         && dir.join(DB).symlink_metadata().is_ok_and(|st| st.is_file())
 }
 
+#[cfg(windows)]
+pub fn indexed(root: &Path) -> bool {
+    open_root(&root.join(DIR))
+        .and_then(|dir| crate::metadata::child_file(&dir, DB))
+        .is_ok()
+}
+
+fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    #[cfg(windows)]
+    {
+        Connection::open_with_flags_and_vfs(path, flags, "win32-longpath")
+    }
+    #[cfg(unix)]
+    {
+        Connection::open_with_flags(path, flags)
+    }
+}
+
+// SQLite opens a path independently. On Windows keep the checked file and all
+// ancestors pinned until that open completes, including for temporary writes.
+#[cfg(windows)]
+fn pin_file(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let st = file.metadata()?;
+    if is_reparse_point(&st) || !st.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid index file",
+        ));
+    }
+    Ok(file)
+}
+
 fn open_snapshot(path: &Path) -> Result<Connection> {
-    let mut uri = url::Url::from_file_path(path)
-        .map_err(|_| AppError::new("INVALID_PATH", "Invalid index path.", "索引路径无效"))?;
-    uri.set_query(Some("mode=ro&immutable=1"));
-    let conn = Connection::open_with_flags(
-        uri.as_str(),
+    let invalid = || AppError::new("INVALID_PATH", "Invalid index path.", "索引路径无效");
+    #[cfg(unix)]
+    let uri = {
+        let mut uri = url::Url::from_file_path(path).map_err(|_| invalid())?;
+        uri.set_query(Some("mode=ro&immutable=1"));
+        String::from(uri)
+    };
+    #[cfg(windows)]
+    let _dir = open_root(path.parent().ok_or_else(invalid)?)?;
+    #[cfg(windows)]
+    let _file = pin_file(path)?;
+    #[cfg(windows)]
+    let uri = {
+        // Preserve verbatim drive and UNC prefixes. Normal file URLs lose
+        // the extended prefix and SQLite rejects remote URL authorities.
+        let encoded = path
+            .to_str()
+            .ok_or_else(invalid)?
+            .replace('%', "%25")
+            .replace('?', "%3F")
+            .replace('#', "%23");
+        format!("file:{encoded}?mode=ro&immutable=1")
+    };
+    let conn = connect(
+        Path::new(&uri),
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -78,13 +143,30 @@ fn snapshot_digest(lib: &Library) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+fn index_file(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    if is_reparse_point(meta) {
+        return false;
+    }
+    meta.is_file()
+}
+
 pub fn write_index(root: &Path, lib: &Library, rebuild: bool) -> Result<()> {
     let dir = root.canonicalize()?.join(DIR);
-    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+    #[cfg(unix)]
+    let create = fs::DirBuilder::new().mode(0o700).create(&dir);
+    #[cfg(windows)]
+    let create = fs::create_dir(&dir);
+    match create {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
         _ => (),
     }
-    if !dir.symlink_metadata()?.is_dir() {
+    let is_dir = dir.symlink_metadata()?.is_dir();
+    #[cfg(windows)]
+    let pinned = open_root(&dir);
+    #[cfg(windows)]
+    let is_dir = is_dir && pinned.is_ok();
+    if !is_dir {
         return Err(AppError::new(
             "INVALID_PATH",
             format!("Invalid index folder {}.", dir.display()),
@@ -94,7 +176,7 @@ pub fn write_index(root: &Path, lib: &Library, rebuild: bool) -> Result<()> {
     let digest = snapshot_digest(lib)?;
     let dest = dir.join(DB);
     match dest.symlink_metadata() {
-        Ok(st) if !st.is_file() => {
+        Ok(st) if !index_file(&st) => {
             return Err(AppError::new(
                 "INVALID_PATH",
                 format!("Invalid index file {}.", dest.display()),
@@ -110,13 +192,25 @@ pub fn write_index(root: &Path, lib: &Library, rebuild: bool) -> Result<()> {
         .prefix(".index-")
         .suffix(".db")
         .tempfile_in(&dir)?;
+    #[cfg(windows)]
+    let pinned_stage = pin_file(stage.path())?;
+    #[cfg(windows)]
+    if file_info(&pinned_stage)?.id != file_info(stage.as_file())?.id {
+        return Err(AppError::new(
+            "INVALID_PATH",
+            "The index file changed.",
+            "索引文件已变化",
+        ));
+    }
     build(stage.path(), lib, &digest)?;
+    #[cfg(windows)]
+    drop(pinned_stage);
     stage.persist(&dest).map_err(|e| e.error)?;
     Ok(())
 }
 
 fn build(path: &Path, lib: &Library, digest: &str) -> Result<()> {
-    let mut db = Connection::open_with_flags(
+    let mut db = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
@@ -154,6 +248,22 @@ fn build(path: &Path, lib: &Library, digest: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::Model;
+
+    #[test]
+    fn index_path_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("模型库 + 100% #1 & 2");
+        fs::create_dir(&root).unwrap();
+        let lib = Library::default();
+        write_index(&root, &lib, false).unwrap();
+        assert!(indexed(&root));
+        assert!(cached_projects(&root).unwrap().is_empty());
+        let db = root.canonicalize().unwrap().join(DIR).join(DB);
+        assert!(matches_snapshot(&db, &snapshot_digest(&lib).unwrap()));
+        write_index(&root, &lib, true).unwrap();
+        assert!(cached_projects(&root).unwrap().is_empty());
+        assert_eq!(fs::read_dir(root.join(DIR)).unwrap().count(), 1);
+    }
 
     #[test]
     fn digest_keeps_legacy_json_encoding() {

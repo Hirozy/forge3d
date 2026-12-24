@@ -70,7 +70,7 @@ onUnmounted(() => window.removeEventListener('keydown', key))
       ><span class="dim">{{ index + 1 }} / {{ shots.length }}</span>
     </div>
     <button v-else class="outline" @click="launch(m, 'reveal', f.path)">
-      <FolderOpen :size="16" />{{ t('openFinder') }}
+      <FolderOpen :size="16" />{{ t('revealFile') }}
     </button>
   </div>
 </template>

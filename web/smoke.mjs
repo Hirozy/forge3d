@@ -1,53 +1,51 @@
 // Run after building the embedded UI and binary: node web/smoke.mjs [screenshot-dir]
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { access, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { strToU8, zipSync } from 'fflate'
 import { chromium } from 'playwright-core'
 
-const binary = fileURLToPath(new URL('../forge3d', import.meta.url))
+const windows = process.platform === 'win32'
+const binary = fileURLToPath(new URL(windows ? '../forge3d.exe' : '../forge3d', import.meta.url))
 const shots = process.argv[2] && resolve(process.argv[2])
 const scratch = await mkdtemp(join(tmpdir(), 'forge3d-smoke-'))
 const root = join(scratch, 'models')
-const model = join(root, '034.测试模型')
+const model = join(root, '034.暴风战斧')
 const original = join(model, 'Stormbreaker + V2.3mf')
 const db = join(root, '.forge3d', 'library.db')
 
 async function fixture() {
-  const pkg = join(scratch, 'package')
-  for (const dir of ['3D', 'Metadata', '_rels']) await mkdir(join(pkg, dir), { recursive: true })
-  await writeFile(
-    join(pkg, '[Content_Types].xml'),
-    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  const types = `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
     <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
     <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
     <Default Extension="png" ContentType="image/png"/>
-  </Types>`,
-  )
-  await writeFile(
-    join(pkg, '_rels', '.rels'),
-    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  </Types>`
+  const relations = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
     <Relationship Target="/3D/3dmodel.model" Id="m" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
-  </Relationships>`,
-  )
-  await writeFile(
-    join(pkg, '3D', '3dmodel.model'),
-    `<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="millimeter">
+  </Relationships>`
+  const mesh = `<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="millimeter">
     <resources><object id="1" type="model"><mesh>
       <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/><vertex x="0" y="0" z="1"/></vertices>
       <triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/><triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/></triangles>
     </mesh></object></resources><build><item objectid="1"/></build>
-  </model>`,
-  )
+  </model>`
   const pixel = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
   )
-  await writeFile(join(pkg, 'Metadata', 'plate_1.png'), pixel)
   await mkdir(model, { recursive: true })
-  execFileSync('/usr/bin/zip', ['-q', '-r', '-X', original, '.'], { cwd: pkg })
+  await writeFile(
+    original,
+    zipSync({
+      '[Content_Types].xml': strToU8(types),
+      '_rels/.rels': strToU8(relations),
+      '3D/3dmodel.model': strToU8(mesh),
+      'Metadata/plate_1.png': pixel,
+    }),
+  )
   const second = join(root, '002.Scraper')
   await mkdir(second)
   await copyFile(original, join(second, 'Scraper.3mf'))
@@ -119,6 +117,7 @@ async function checkLanguages(page, url) {
   await page.goto(url)
   await ui('model-034').waitFor()
   assert.equal(await page.title(), 'Forge3D · Library')
+  assert.equal(await page.locator('.search kbd').textContent(), windows ? 'Ctrl K' : '⌘ K')
   assert.equal(await page.locator('html').getAttribute('lang'), 'en')
   assert.match(await page.locator('.summary').innerText(), /2 models · 2 projects/)
   await ui('model-034').getByText('1 original', { exact: true }).waitFor()
@@ -146,11 +145,19 @@ async function checkLanguages(page, url) {
   assert.equal(await ui('model-002').count(), 0)
   await ui('model-034').click()
   await ui('fork').waitFor()
+  await page
+    .getByRole('button', { name: windows ? '在文件资源管理器中显示' : '在 Finder 中显示' })
+    .first()
+    .waitFor()
   await page.reload()
   await page.getByRole('heading', { name: '原始文件' }).waitFor()
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN')
   await ui('language').selectOption('en')
   await page.getByRole('heading', { name: 'Original files' }).waitFor()
+  await page
+    .getByRole('button', { name: windows ? 'Show in File Explorer' : 'Show in Finder' })
+    .first()
+    .waitFor()
   await page.getByRole('heading', { name: '暴风战斧' }).waitFor()
   await page.getByText('1 plate', { exact: true }).waitFor()
   await checkLayout(page, 'detail-en')

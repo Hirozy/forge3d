@@ -3,7 +3,11 @@
 use std::{fs, path::Path, process::Command};
 
 fn npm(args: &[&str]) {
-    let status = Command::new("npm")
+    let status = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .env(
+            "VITE_FORGE3D_PLATFORM",
+            std::env::var("CARGO_CFG_TARGET_OS").unwrap(),
+        )
         .current_dir("web")
         .args(args)
         .status()
@@ -33,7 +37,8 @@ fn main() {
                 .any(|p| fs::metadata(p).unwrap().modified().unwrap() > stamp)
         })
         .unwrap_or(true);
-    if outdated || !Path::new("web/node_modules/.bin/vite").is_file() {
+    let vite = if cfg!(windows) { "vite.cmd" } else { "vite" };
+    if outdated || !Path::new("web/node_modules/.bin").join(vite).is_file() {
         npm(&["ci", "--no-audit", "--no-fund"]);
     }
     // Isolate debug, release and standalone Vite builds. Watching the generated

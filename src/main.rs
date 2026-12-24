@@ -6,6 +6,7 @@ mod index;
 mod lock;
 mod mcp;
 mod metadata;
+mod platform;
 mod scan;
 mod server;
 mod types;

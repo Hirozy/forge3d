@@ -2,28 +2,54 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Forge3D manages a local library of 3MF models on macOS. Find a model by its cover, name, or number, reveal its files in Finder, and edit working copies in Bambu Studio. Use **Fork** to keep the current version and start an independent copy.
+Forge3D manages a local library of 3MF models on macOS and Windows. Find a model by cover, name, or number, reveal it in Finder or File Explorer, and edit working copies in Bambu Studio. Use **Fork** to keep the current version and start an independent copy.
 
 ## Install and run
 
-The library directory must already exist. Forge3D uses `--root` first, then `root` in `~/.config/forge3d/config.yaml`, and finally `~/Forge3D`. To create the default directory, run `mkdir -p "$HOME/Forge3D"`. If your models are in `~/Forge3D/Models`, set `root: ~/Forge3D/Models` in the configuration file or run `./forge3d --root "$HOME/Forge3D/Models" serve`. Startup leaves your configuration and file layout unchanged.
+The standalone binary includes the web interface and SQLite. From its directory, create the library folder if needed and run the command for your platform.
 
-If you have the `forge3d` binary, run `./forge3d serve` from its directory. To build from source, install the macOS Command Line Tools, stable Rust via rustup, Node.js 22.12 or later, and npm. Run these commands from the project root.
+**macOS**
 
 ```sh
-make build
+mkdir -p "$HOME/Forge3D"
 ./forge3d serve
 ```
 
-Open the [local gallery](http://127.0.0.1:7331/). The server listens only on the loopback address. If the port is in use, run `./forge3d serve --port 7332`. Press `Ctrl+C` in the terminal to stop it.
+**Windows PowerShell**
 
-The [rust-toolchain.toml](rust-toolchain.toml) file selects stable Rust for this project. Cargo installs the web dependencies with `npm ci` when needed and builds the Vue interface with Vite. Running `cargo build --release --locked` directly produces `target/release/forge3d`.
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\Forge3D" | Out-Null
+.\forge3d.exe serve
+```
 
-The binary includes the web interface and SQLite. To run it from any directory, copy it to a directory on your `PATH`, such as `~/.local/bin/`, then run `forge3d serve`.
+Open the [local gallery](http://127.0.0.1:7331/). The server listens only on the loopback address. If the port is in use, append `--port 7332`. Press `Ctrl+C` in the terminal to stop it.
 
-Both `forge3d serve` and `forge3d mcp` use `~/Forge3D` as their working directory when it exists. Otherwise they keep the directory from which you started them. The CLI resolves relative import paths from the directory where you ran the command.
+**An unindexed library opens in preview mode.** Check the directory before selecting **Build index**. This creates `.forge3d/library.db` without moving originals or generating `model.yaml` files for every model. Forge3D automatically refreshes indexed libraries.
 
-**The web interface opens an unindexed library in preview mode.** Check the directory before selecting **Build index**. This creates `.forge3d/library.db` without moving originals or generating `model.yaml` files for every model. Forge3D automatically refreshes indexed libraries.
+### Library and Bambu Studio settings
+
+| | macOS | Windows |
+| --- | --- | --- |
+| Default workspace | `~/Forge3D` | `%USERPROFILE%\Forge3D` |
+| Optional configuration | `~/.config/forge3d/config.yaml` | `%USERPROFILE%\.config\forge3d\config.yaml` |
+| Default editor lookup | Launch Services by app name | Registry, then `%ProgramFiles%\Bambu Studio\bambu-studio.exe` |
+
+The library directory must exist. Forge3D uses `--root` first, then `root` in the configuration file, then the default workspace. Both `serve` and `mcp` use the default workspace as their working directory if it exists. CLI import paths are relative to the directory where you ran the command. Startup leaves your configuration and file layout unchanged.
+
+For example, if the library is in a `Models` subdirectory and Bambu Studio is installed on drive D, use the following Windows configuration. Both settings are optional. In YAML, `~` refers to the user's home directory on either platform.
+
+```yaml
+root: ~/Forge3D/Models
+bambu_studio: 'D:\Apps\Bambu Studio\bambu-studio.exe'
+```
+
+On macOS you can set `bambu_studio` to a bundle such as `/Applications/BambuStudio.app`. An explicit path takes precedence over automatic lookup. If it is invalid, fix or remove it and retry opening the existing copy.
+
+### Build from source
+
+Install stable Rust via rustup, Node.js 22.12 or later, and npm. On macOS install the Command Line Tools. On Windows use the MSVC Rust toolchain with Visual Studio Build Tools, the **Desktop development with C++** workload, and a Windows SDK.
+
+Run `cargo build --release --locked` in the project root. Cargo runs `npm ci` when needed and builds the Vue interface with Vite. The binary is in `target/release/`. Copy it to your preferred location or a directory on your `PATH`. On macOS, `make build` also copies it to the project root.
 
 ## Language
 
@@ -36,14 +62,16 @@ CLI help, prompts, and errors are always in English. Model names, filenames, and
 To add a model to an empty library, build the index, select **Import model**, enter a name, and choose one or more local 3MF files. Forge3D assigns the next number and copies the originals into the new model's `originals/` directory. Search existing models by name, number, author, or tag, and filter by category or favorites.
 
 1. Open a model in the gallery to see its originals and working copies. Forge3D reads cover images and plate previews from the project. Check filenames carefully because projects with different settings can have identical previews.
-2. Select **Fork** on an original or a working copy and name the new file. Choose whether to open it in Bambu Studio, reveal it in Finder, or just create the copy.
-3. Edit the copy in Bambu Studio and save with `⌘S`. The web interface refreshes automatically. If you use **Save As** in the same model's `working/` directory, the new file appears in the list too.
+2. Select **Fork** on an original or a working copy and name the new file. Choose whether to open it in Bambu Studio, reveal it in the file manager, or just create the copy.
+3. Edit the copy in Bambu Studio and save with `⌘S` on macOS or `Ctrl+S` on Windows. The web interface refreshes automatically. If you use **Save As** in the same model's `working/` directory, the new file appears in the list too.
 
 Click a project thumbnail to browse its plate previews. When a project includes pictures from the designer, you can view them on the model page. Set a preferred working copy to open it directly from the gallery.
 
-Forge3D opens only working copies in Bambu Studio. File permissions stay unchanged, so you can still overwrite an original if you open it directly from Finder. **Fork copies only what you have saved to disk.** To keep the current version, fork it before overwriting the working copy. Forge3D has no automatic snapshots or rollback.
+Forge3D opens only working copies in Bambu Studio. File permissions stay unchanged, so you can still overwrite an original if you open it directly from Finder or File Explorer. **Fork copies only what you have saved to disk.** To keep the current version, fork it before overwriting the working copy. Forge3D has no automatic snapshots or rollback.
 
 ## Try the CLI with a temporary library
+
+In PowerShell, create the temporary directory with `$demo = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))` and skip the `mktemp` line. Use `.\forge3d.exe` in place of `./forge3d`.
 
 Replace the download path below with an existing 3MF file. The first import copies it into `001.Sample/originals/` in the temporary library. The file in Downloads stays intact.
 
@@ -77,11 +105,13 @@ Each model occupies a directory directly under the library root. Its name starts
 | Images and videos anywhere in the model directory, including `assets/` | Attachments |
 | `model.yaml` | User metadata, the preferred file, and fork origins, saved as needed |
 
+Use forward slashes for paths inside a model, such as `working/Color test.3mf`, in YAML, the CLI, MCP, and HTTP on both platforms. Windows skips reparse points such as junctions and rejects reserved names and alternate data streams. The first Windows edit creates a hidden `.forge3d-write.lock` file at the library root. It can stay there after the program exits.
+
 Back up each model directory, including its `model.yaml`. Forge3D reads the model name and source URL from this file. If the name is missing, it uses the directory name without the numeric prefix. Run `library rebuild` to regenerate the SQLite index.
 
 ## Connect via MCP or HTTP
 
-Codex can launch the MCP server over standard input and output. Replace `command` with the absolute path to your binary and add this entry to your local Codex configuration. It uses your existing library settings.
+Codex can launch the MCP server over standard input and output. Replace `command` with the absolute path to your binary and add this entry to your local Codex configuration. It uses your existing library settings. On Windows use a TOML literal string such as `command = 'C:\Tools\forge3d.exe'`.
 
 ```toml
 [mcp_servers.forge3d]
@@ -108,12 +138,12 @@ To update metadata or change the preferred file, include the `revision` returned
 
 For a fork, supply `source` and `target` paths relative to the model directory. The optional `after` parameter defaults to `none` and also accepts `open` or `reveal`. Choose another filename if you receive `TARGET_EXISTS`. When `created` is `true`, the copy already exists at the returned `path`. If the application failed to open, retry only the open action.
 
-Omitting `path` when opening a project selects the preferred working copy. If it is unset or missing, Forge3D returns `NO_PREFERRED_FILE`. Omitting `path` when revealing a file opens the model directory in Finder.
+Omitting `path` when opening a project selects the preferred working copy. If it is unset or missing, Forge3D returns `NO_PREFERRED_FILE`. Omitting `path` when revealing a file opens the model directory in Finder or File Explorer.
 
 ## Development and testing
 
-Run `make test` to check Rust formatting, run unit and integration tests, and run Clippy. Cargo type-checks and builds the frontend when its sources change. Run `make ui` to build the frontend on its own. File-writing tests use temporary directories. Tests for launching macOS applications use stand-ins. After frontend changes, run `make build` and restart the server to load the updated web interface.
+Run `cargo fmt --all -- --check`, `cargo test --locked`, and `cargo clippy --locked --all-targets -- -D warnings` on either platform, or `make test` on macOS. File-writing tests use temporary directories. Tests for desktop actions inspect the launch arguments without opening applications. Rebuild and restart the server after frontend changes.
 
-Run `make smoke` to test English and Chinese desktop and mobile layouts in headless Chromium. The test covers language switching, saved preferences, search, indexing, forks, Save As, metadata edits, favorites, and imports. It starts its own local server and removes its temporary library when done. If Chromium is missing, run `make build`, then `web/node_modules/.bin/playwright-core install chromium`.
+To test both languages and desktop and mobile layouts, copy the release binary to the project root and run `node web/smoke.mjs` (or `make smoke` on macOS). If Chromium is missing, run `npx --no-install playwright-core install chromium` inside `web/` first. The test starts its own server and checks language switching, search, indexing, forks, Save As, metadata edits, favorites, and imports. It removes the temporary library when done.
 
 To check external saves manually, edit a working copy in the temporary library. Saving over the same file should leave the file count unchanged. Saving under a new name should add an entry. Finally, rebuild the index and check that the preferred file and fork origins are still present.

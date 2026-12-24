@@ -24,7 +24,6 @@ use sha2::{Digest, Sha256};
 use std::{
     io::SeekFrom,
     ops::Range,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, RwLock},
     time::Duration,
@@ -125,7 +124,10 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         last: RwLock::new(Some(Arc::new(initial))),
     });
     let app = router(api.clone());
+    #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    #[cfg(windows)]
+    let mut terminate = tokio::signal::windows::ctrl_break()?;
     let mut clients = JoinSet::new();
     let (stop, _) = watch::channel(());
     let refresh = tokio::spawn(refresh_index(api.clone()));
@@ -281,7 +283,7 @@ async fn guard(State(api): State<Shared>, mut request: Request, next: Next) -> R
     // No CORS. Third-party pages cannot send this custom header without a
     // preflight, and the exact Host check prevents DNS rebinding.
     let mut response =
-        if !local || !same_origin || (!read && !h.get("x-forge3d").is_some_and(|v| v == "1")) {
+        if !local || !same_origin || (!read && h.get("x-forge3d").is_none_or(|v| v != "1")) {
             AppError::new(
                 "FORBIDDEN",
                 "Use the local Forge3D page for this action.",
@@ -687,10 +689,13 @@ async fn upload(
             "请选择要导入的 3MF 文件",
         )
     })?;
-    let stage = tempfile::Builder::new()
-        .prefix("forge3d-import-")
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()?;
+    let mut stage = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        stage.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let stage = stage.prefix("forge3d-import-").tempdir()?;
     let (mut name, mut url, mut paths) = (String::new(), String::new(), Vec::new());
     while let Some(mut part) = form.next_field().await.map_err(|_| upload_error())? {
         match part.name() {
@@ -716,8 +721,7 @@ async fn upload(
             }
             Some("files") => {
                 let filename = part.file_name().unwrap_or("");
-                if filename.starts_with(['.', '~'])
-                    || filename.contains(['/', '\\', '\0', '\r', '\n'])
+                if !crate::platform::fs::valid_component(filename)
                     || !filename.to_ascii_lowercase().ends_with(".3mf")
                 {
                     return Err(AppError::new(
@@ -727,13 +731,10 @@ async fn upload(
                     ));
                 }
                 let path = stage.path().join(filename);
-                let mut file = match tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&path)
-                    .await
-                {
+                let mut options = tokio::fs::OpenOptions::new();
+                #[cfg(unix)]
+                options.mode(0o600);
+                let mut file = match options.write(true).create_new(true).open(&path).await {
                     Ok(file) => file,
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         return Err(AppError::new(
@@ -994,6 +995,10 @@ pub(crate) mod tests {
         ];
         for (filenames, status) in [
             (&["../escape.3mf"][..], 400),
+            #[cfg(windows)]
+            (&["NUL.3mf"], 400),
+            #[cfg(windows)]
+            (&["stream:part.3mf"], 400),
             (&["bad.exe"], 400),
             (&["dup.3mf", "dup.3mf"], 409),
             (&["文件+名.3mf"], 200),

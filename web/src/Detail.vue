@@ -185,8 +185,8 @@ function inspect(f: Entry) {
                 <button
                   class="icon"
                   @click="launch(model, 'reveal', f.path)"
-                  :title="t('openFinder')"
-                  :aria-label="t('openFinder')"
+                  :title="t('revealFile')"
+                  :aria-label="t('revealFile')"
                 >
                   <FolderOpen :size="17" />
                 </button>
