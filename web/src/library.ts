@@ -117,17 +117,20 @@ export async function api<T>(path: string, data?: object, method = data ? 'POST'
   return result as T
 }
 
+export type UploadKind = 'assets' | 'originals'
+
 // XMLHttpRequest exposes upload progress for large files without buffering
 // the file in JS. A completed transfer still needs the server's confirmation.
-export function uploadAsset(
+export function uploadFile(
   m: Model,
+  kind: UploadKind,
   file: File,
   name: string,
   progress: (percent: number) => void,
 ): Promise<Model> {
   return new Promise((resolve, reject) => {
     const req = new XMLHttpRequest()
-    req.open('POST', '/api/v1' + endpoint(m) + '/assets')
+    req.open('POST', '/api/v1' + endpoint(m) + '/' + kind)
     req.responseType = 'json'
     for (const [key, value] of Object.entries(apiHeaders())) req.setRequestHeader(key, value)
     req.upload.onprogress = (event) => {
@@ -206,7 +209,7 @@ export type Panel =
   | 'settings'
   | 'edit'
   | 'import'
-  | 'assets'
+  | UploadKind
   | 'fork'
   | 'created'
   | 'view'

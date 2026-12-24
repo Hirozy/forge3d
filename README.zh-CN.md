@@ -77,6 +77,12 @@ orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
 
 无论选择哪款切片软件，Forge3D 都只会用它打开工作副本。图库的「打开推荐」默认使用 Bambu Studio。Forge3D 不修改原件的系统权限。通过 Finder 或文件资源管理器自行打开原件后仍可覆盖它。**Fork 只复制已经保存到磁盘的内容。** 覆盖工作文件前若要保留旧版，请先创建副本。程序没有自动快照或回滚功能。
 
+## 向已有模型追加原始文件
+
+作者发布新版或补充零件后，打开模型详情页，在「原始文件」区点击「追加原始文件」。选择或拖入一个或多个 `.3mf` 文件，再点击「追加」。单个文件最大 1 GiB。
+
+Forge3D 逐个检查文件，将通过检查的原件复制到当前模型的 `originals/` 目录。模型编号、模型信息、推荐工作文件和已有文件都保持不变。如果 `originals/` 中已有同名文件，在弹窗中输入新文件名，再点「重试」。已成功追加的文件不会重复上传。点击新原件的缩略图可查看预览，需要编辑时用 Fork 创建工作副本。
+
 ## 添加打印视频等附件
 
 打开模型详情页，在「附件」区点击「添加附件」。选择或拖入一个或多个文件，点击「上传」。每个文件最大 4 GiB。Forge3D 在传输过程中分块写入磁盘，每个附件最终都保存为当前模型 `assets/` 目录下的一个完整文件。原有工程和 `model.yaml` 保持不变。
@@ -91,7 +97,7 @@ orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
 | 文档和压缩包 | PDF、TXT、MD、ZIP | 下载或在文件管理器中定位 |
 | 设计和打印文件 | STL、STEP、STP、OBJ、DXF、IGES、IGS、PLY、F3D、SCAD、GCODE | 下载或在文件管理器中定位 |
 
-在图片和视频预览窗口中也可以下载或定位原文件。需要添加新的 3MF 工程时，请使用「导入模型」。
+在图片和视频预览窗口中也可以下载或定位原文件。添加 3MF 工程时，可在已有模型中选择「追加原始文件」，也可通过「导入模型」创建独立模型。
 
 ## 用临时库试用命令行
 
@@ -155,6 +161,7 @@ args = ["mcp"]
 | 打开、定位 | `open_file`、`reveal_file` | `POST /models/{n}/open`、`POST /models/{n}/reveal` |
 | 重建索引 | — | `POST /scan`，传 `{"rebuild":true}` |
 | 导入本机工程 | — | `POST /models/import`，使用 `multipart/form-data` 提交 `name`、`files` 和可选的 `url` |
+| 追加原始文件 | — | `POST /models/{n}/originals`，使用 `multipart/form-data` 的 `file` 字段，每次提交一个 3MF 原件 |
 | 上传附件 | — | `POST /models/{n}/assets`，使用 `multipart/form-data` 的 `file` 字段，每次提交一个文件 |
 | 下载附件 | — | `GET /models/{n}/download?path=assets/print.mp4` |
 | 查看图片和视频 | — | `GET /models/{n}/image`、`GET /models/{n}/video` |

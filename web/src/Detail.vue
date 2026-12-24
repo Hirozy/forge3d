@@ -24,6 +24,7 @@ import {
 } from 'lucide-vue-next'
 import {
   media,
+  project,
   download,
   cover,
   favorite,
@@ -54,8 +55,9 @@ const groups = computed(() => {
     { label: t('working'), key: 'working', rows: work },
     { label: t('originals'), key: 'original', rows: files.filter((f) => f.group === 'original') },
     { label: t('other'), key: 'other', rows: files.filter((f) => f.group === 'other') },
-  ].filter((g) => g.rows.length || g.key === 'working')
+  ].filter((g) => g.rows.length || g.key !== 'other')
 })
+const workingHint = computed(() => t(props.model.files.some(project) ? 'firstFork' : 'addBeforeFork'))
 const previews = computed(() => props.model.files.filter((f) => f.group === 'image' || f.group === 'video'))
 const assets = computed(() => props.model.files.filter((f) => f.group === 'asset'))
 const attachmentCount = computed(() => previews.value.length + assets.value.length)
@@ -125,13 +127,22 @@ function inspect(f: Entry) {
       </aside>
       <div class="groups">
         <section v-for="g of groups" :key="g.key" class="group">
-          <div class="group-title">
+          <div class="group-title" :class="{ 'original-title': g.key === 'original' }">
             <h2>{{ g.label }}</h2>
             <span>{{ g.rows.length }}</span>
-            <small v-if="g.key === 'original'"><LockKeyhole :size="14" />{{ t('protected') }}</small>
+            <template v-if="g.key === 'original'">
+              <small><LockKeyhole :size="14" />{{ t('protected') }}</small>
+              <button
+                class="outline add-originals"
+                data-testid="add-originals"
+                @click="writable(() => show('originals', model), model)"
+              >
+                <Plus :size="16" />{{ t('addOriginals') }}
+              </button>
+            </template>
           </div>
           <div v-if="!g.rows.length" class="start">
-            {{ t('firstFork') }}
+            {{ g.key === 'original' ? t('originalHint') : workingHint }}
           </div>
           <div v-else class="rows">
             <div

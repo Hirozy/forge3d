@@ -87,6 +87,15 @@ export const messages = {
   // Details
   working: ['Working files', '工作文件'],
   originals: ['Original files', '原始文件'],
+  addOriginals: ['Add originals', '追加原始文件'],
+  originalHint: [
+    'Add 3MF files for this model here. Existing files stay unchanged.',
+    '可以在这里为当前模型追加 3MF 原件，已有文件会保留。',
+  ],
+  addBeforeFork: [
+    'Add an original below, then fork it to create a working copy.',
+    '先在下方追加原始文件，再用 Fork 创建工作副本。',
+  ],
   other: ['Other projects', '其他工程'],
   viewCover: ['View cover', '查看封面'],
   pictureCount: ['{count} image | {count} images', '{count} 张展示图'],

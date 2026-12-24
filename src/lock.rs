@@ -4,7 +4,7 @@ use crate::metadata::{child_dir, open_dir};
 use crate::platform::fs::{Directory, file_info, valid_component};
 use crate::{AppError, Result};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::ops::Deref;
 use std::path::Path;
 use uuid::Uuid;
@@ -129,9 +129,6 @@ pub struct PendingFile {
 impl PendingFile {
     pub fn create(dir: Directory) -> io::Result<(Self, File)> {
         let temp = format!(".forge3d-{}.tmp", Uuid::new_v4());
-        #[cfg(unix)]
-        let file = os::create_temp(&dir, &temp)?;
-        #[cfg(windows)]
         let file = os::create_upload(&dir, &temp)?;
         let pending = Self { dir, temp, file };
         let writer = pending.file.try_clone()?;
@@ -140,6 +137,14 @@ impl PendingFile {
 
     pub fn size(&self) -> io::Result<u64> {
         Ok(self.file.metadata()?.len())
+    }
+
+    /// Call only after closing the writer. The duplicate shares its offset
+    /// with the pinned upload and never reopens the temporary path.
+    pub fn reader(&self) -> io::Result<File> {
+        let mut reader = self.file.try_clone()?;
+        reader.rewind()?;
+        Ok(reader)
     }
 
     pub fn publish(mut self, name: &str) -> Result<()> {

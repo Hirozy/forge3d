@@ -2,40 +2,55 @@
 import { computed, ref } from 'vue'
 import { CheckCircle2, UploadCloud, X } from 'lucide-vue-next'
 import { t } from './i18n'
-import { ApiError, busy, close, notify, refresh, run, size, uploadAsset, type Model } from './library'
+import {
+  ApiError,
+  busy,
+  close,
+  notify,
+  refresh,
+  run,
+  size,
+  uploadFile,
+  type Model,
+  type UploadKind,
+} from './library'
 
-const props = defineProps<{ model: Model }>()
-const formats = [
-  'jpg',
-  'jpeg',
-  'png',
-  'gif',
-  'webp',
-  'bmp',
-  'mp4',
-  'mov',
-  'm4v',
-  'webm',
-  'avi',
-  'mkv',
-  'heic',
-  'heif',
-  'pdf',
-  'txt',
-  'md',
-  'zip',
-  'stl',
-  'step',
-  'stp',
-  'obj',
-  'dxf',
-  'iges',
-  'igs',
-  'ply',
-  'f3d',
-  'scad',
-  'gcode',
-]
+const props = defineProps<{ model: Model; kind: UploadKind }>()
+const originals = props.kind === 'originals'
+const limit = originals ? 1 : 4
+const formats = originals
+  ? ['3mf']
+  : [
+      'jpg',
+      'jpeg',
+      'png',
+      'gif',
+      'webp',
+      'bmp',
+      'mp4',
+      'mov',
+      'm4v',
+      'webm',
+      'avi',
+      'mkv',
+      'heic',
+      'heif',
+      'pdf',
+      'txt',
+      'md',
+      'zip',
+      'stl',
+      'step',
+      'stp',
+      'obj',
+      'dxf',
+      'iges',
+      'igs',
+      'ply',
+      'f3d',
+      'scad',
+      'gcode',
+    ]
 const accept = formats.map((ext) => '.' + ext).join(',')
 interface PendingFile {
   file: File
@@ -46,16 +61,22 @@ interface PendingFile {
 const suffix = (file: File) => file.name.slice(file.name.lastIndexOf('.'))
 const queue = ref<PendingFile[]>([])
 const ready = computed(() => queue.value.filter((item) => !item.invalid))
-const retry = computed(() => ready.value.some((item) => item.failed))
+const submitLabel = computed(() => {
+  if (busy.value) return t('assetBusy')
+  if (ready.value.some((item) => item.failed)) return t('retry')
+  return t(originals ? 'originalAdd' : 'assetUpload')
+})
 const uploaded = ref(0)
+const success = computed(() => t(originals ? 'originalsAdded' : 'assetsAdded', { count: uploaded.value }))
 const active = ref('')
 const progress = ref(0)
 
 function validate(file: File) {
   const dot = file.name.lastIndexOf('.')
-  if (dot < 1 || !formats.includes(file.name.slice(dot + 1).toLowerCase())) return t('assetUnsupported')
+  if (dot < 1 || !formats.includes(file.name.slice(dot + 1).toLowerCase()))
+    return t(originals ? 'originalUnsupported' : 'assetUnsupported')
   if (!file.size) return t('assetEmpty')
-  if (file.size > 4 * 2 ** 30) return t('assetTooLarge')
+  if (file.size > limit * 2 ** 30) return t('uploadTooLarge', { limit })
   return ''
 }
 function choose(files?: FileList | null) {
@@ -78,7 +99,13 @@ function submit() {
       active.value = item.rename === undefined ? item.file.name : item.rename.trim() + suffix(item.file)
       progress.value = 0
       try {
-        await uploadAsset(props.model, item.file, active.value, (percent) => (progress.value = percent))
+        await uploadFile(
+          props.model,
+          props.kind,
+          item.file,
+          active.value,
+          (percent) => (progress.value = percent),
+        )
         queue.value.splice(queue.value.indexOf(item), 1)
         uploaded.value++
       } catch (err) {
@@ -92,7 +119,7 @@ function submit() {
     if (uploaded.value > before) await refresh()
     if (!queue.value.length) {
       close()
-      notify(t('assetsAdded', { count: uploaded.value }))
+      notify(success.value)
     }
   })
 }
@@ -102,9 +129,9 @@ function submit() {
   <form @submit.prevent="submit">
     <label class="dropzone" @dragover.prevent @drop.prevent="choose($event.dataTransfer?.files)">
       <UploadCloud :size="28" />
-      <strong>{{ t(queue.length ? 'assetReselect' : 'assetChoose') }}</strong>
-      <span>{{ t('assetLimit') }}</span>
-      <input type="file" data-testid="upload-assets" :accept multiple :disabled="busy" @change="pick" />
+      <strong>{{ t(queue.length ? 'assetReselect' : originals ? 'dialogChoose' : 'assetChoose') }}</strong>
+      <span>{{ t(originals ? 'originalLimit' : 'assetLimit') }}</span>
+      <input type="file" :data-testid="'upload-' + kind" :accept multiple :disabled="busy" @change="pick" />
     </label>
     <div v-if="queue.length" class="asset-queue">
       <div v-for="(item, i) in queue" :key="i" class="asset-row">
@@ -143,12 +170,10 @@ function submit() {
       </div>
       <progress :aria-label="active" max="100" :value="progress"></progress>
     </div>
-    <div v-if="uploaded" class="asset-success" role="status">
-      <CheckCircle2 :size="16" />{{ t('assetsAdded', { count: uploaded }) }}
-    </div>
+    <div v-if="uploaded" class="asset-success" role="status"><CheckCircle2 :size="16" />{{ success }}</div>
     <div class="dim">
-      <p>{{ t('assetDestination') }}</p>
-      <details class="asset-formats">
+      <p>{{ t(originals ? 'originalDestination' : 'assetDestination') }}</p>
+      <details v-if="!originals" class="asset-formats">
         <summary>{{ t('assetFormats') }}</summary>
         {{ formats.join(', ').toUpperCase() }}
       </details>
@@ -157,8 +182,8 @@ function submit() {
       <button type="button" class="outline" :disabled="busy" @click="close">
         {{ t(uploaded ? 'close' : 'cancel') }}
       </button>
-      <button data-testid="confirm-assets" class="primary" :disabled="busy || !ready.length">
-        {{ t(busy ? 'assetBusy' : retry ? 'retry' : 'assetUpload') }}
+      <button :data-testid="'confirm-' + kind" class="primary" :disabled="busy || !ready.length">
+        {{ submitLabel }}
       </button>
     </footer>
   </form>

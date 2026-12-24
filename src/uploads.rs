@@ -1,24 +1,76 @@
-//! Stream an attachment into the selected model. The library lock is held
+//! Stream a new file into the selected model. The library lock is held
 //! only while preparing the destination and committing the completed upload.
 use crate::actions::{ensure_writable, refresh_model};
 use crate::lock::{PendingFile, ensure_folder, exists, lock_library};
 use crate::metadata::child_dir;
 use crate::platform::fs::{Directory, valid_component};
-use crate::{AppError, Model, Result, details, scan::file_group};
+use crate::{AppError, Model, Result, details, import, scan::file_group};
 use std::fs::File;
 use std::path::Path;
 
-pub const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+/// The route selects the destination. A file name can never select a folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    Assets,
+    Originals,
+}
 
-pub fn too_large() -> AppError {
-    AppError::new(
-        "FILE_TOO_LARGE",
-        "Choose an attachment no larger than 4 GiB.",
-        "单个附件不能超过 4 GiB",
-    )
+impl Destination {
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Assets => "assets",
+            Self::Originals => "originals",
+        }
+    }
+
+    pub fn limit(self) -> u64 {
+        match self {
+            Self::Assets => 4 << 30,
+            Self::Originals => 1 << 30,
+        }
+    }
+
+    pub fn too_large(self) -> AppError {
+        match self {
+            Self::Assets => AppError::new(
+                "FILE_TOO_LARGE",
+                "Choose an attachment no larger than 4 GiB.",
+                "单个附件不能超过 4 GiB",
+            ),
+            Self::Originals => AppError::new(
+                "FILE_TOO_LARGE",
+                "Choose a 3MF file no larger than 1 GiB.",
+                "单个 3MF 原件不能超过 1 GiB",
+            ),
+        }
+    }
+
+    fn check_name(self, name: &str) -> Result<()> {
+        let group = file_group(&format!("{}/{name}", self.folder()));
+        let supported = match self {
+            Self::Assets => matches!(group, "image" | "video" | "asset"),
+            Self::Originals => group == "original",
+        };
+        if supported && valid_component(name) {
+            return Ok(());
+        }
+        Err(match self {
+            Self::Assets => AppError::new(
+                "INVALID_PATH",
+                "Choose a supported attachment with a valid filename.",
+                "请选择文件名有效且格式受支持的附件",
+            ),
+            Self::Originals => AppError::new(
+                "INVALID_PATH",
+                "Choose an original 3MF file with a valid name.",
+                "请选择文件名有效的 3MF 原件",
+            ),
+        })
+    }
 }
 
 pub struct Upload {
+    destination: Destination,
     model: Directory,
     pending: PendingFile,
     name: String,
@@ -27,8 +79,8 @@ pub struct Upload {
 fn changed() -> AppError {
     AppError::new(
         "METADATA_CONFLICT",
-        "The model or its assets folder changed. Refresh and upload the file again.",
-        "模型或附件目录发生了变化，请刷新后重新上传",
+        "The model or destination folder changed. Refresh and upload the file again.",
+        "模型或目标目录发生了变化，请刷新后重新上传",
     )
 }
 
@@ -51,32 +103,28 @@ fn same_dir(a: &Directory, b: &Directory) -> std::io::Result<bool> {
     }
 }
 
-pub fn begin(root: &Path, number: &str, name: &str) -> Result<(Upload, File)> {
-    if !valid_component(name)
-        || !matches!(
-            file_group(&format!("assets/{name}")),
-            "image" | "video" | "asset"
-        )
-    {
-        return Err(AppError::new(
-            "INVALID_PATH",
-            "Choose a supported attachment with a valid filename.",
-            "请选择文件名有效且格式受支持的附件",
-        ));
-    }
+pub fn begin(
+    root: &Path,
+    number: &str,
+    destination: Destination,
+    name: &str,
+) -> Result<(Upload, File)> {
+    destination.check_name(name)?;
     let library = lock_library(root)?;
     let model = model_dir(root, &library, number)?;
-    let assets = ensure_folder(&model, "assets")?;
-    if exists(&assets, name)? {
+    let folder = destination.folder();
+    let dir = ensure_folder(&model, folder)?;
+    if exists(&dir, name)? {
         return Err(AppError::new(
             "TARGET_EXISTS",
-            format!("{name} already exists in assets. Choose another name."),
-            format!("附件目录中已存在 {name}，请换个文件名"),
+            format!("{name} already exists in {folder}. Choose another name."),
+            format!("{folder}/ 中已存在 {name}，请换个文件名"),
         ));
     }
-    let (pending, writer) = PendingFile::create(assets)?;
+    let (pending, writer) = PendingFile::create(dir)?;
     Ok((
         Upload {
+            destination,
             model,
             pending,
             name: name.into(),
@@ -88,22 +136,26 @@ pub fn begin(root: &Path, number: &str, name: &str) -> Result<(Upload, File)> {
 impl Upload {
     /// The caller must flush, sync and close its writer before committing.
     pub fn finish(self, root: &Path, number: &str, size: u64) -> Result<Model> {
-        let library = lock_library(root)?;
-        let model = model_dir(root, &library, number)?;
-        let assets = child_dir(&model, "assets").map_err(|_| changed())?;
-        if !same_dir(&self.model, &model)? || !same_dir(&self.pending.dir, &assets)? {
-            return Err(changed());
-        }
         let written = self.pending.size()?;
-        if size > LIMIT || written > LIMIT {
-            return Err(too_large());
+        if size > self.destination.limit() || written > self.destination.limit() {
+            return Err(self.destination.too_large());
         }
         if size == 0 || written != size {
             return Err(AppError::new(
                 "INVALID_FILE",
-                "The attachment is empty or incomplete. Upload the file again.",
-                "附件为空或上传不完整，请重新上传",
+                "The file is empty or incomplete. Upload the file again.",
+                "文件为空或上传不完整，请重新上传",
             ));
+        }
+        // Validate the staged bytes using the same rules as a new model import.
+        if self.destination == Destination::Originals {
+            import::validate_original(&mut self.pending.reader()?, &self.name)?;
+        }
+        let library = lock_library(root)?;
+        let model = model_dir(root, &library, number)?;
+        let dir = child_dir(&model, self.destination.folder()).map_err(|_| changed())?;
+        if !same_dir(&self.model, &model)? || !same_dir(&self.pending.dir, &dir)? {
+            return Err(changed());
         }
         self.pending.publish(&self.name)?;
         refresh_model(root, number)
@@ -117,7 +169,7 @@ mod tests {
     use std::{fs, io::Write};
 
     fn staged(root: &Path, name: &str, data: &[u8]) -> Upload {
-        let (upload, mut file) = begin(root, "034", name).unwrap();
+        let (upload, mut file) = begin(root, "034", Destination::Assets, name).unwrap();
         file.write_all(data).unwrap();
         file.sync_all().unwrap();
         upload
@@ -158,6 +210,29 @@ mod tests {
     }
 
     #[test]
+    fn original_is_not_published_if_model_becomes_read_only() {
+        let (tmp, model) = fixture();
+        let root = tmp.path();
+        let bytes = fs::read(model.join(ORIGINAL)).unwrap();
+        let (upload, mut writer) = begin(root, "034", Destination::Originals, "new.3mf").unwrap();
+        writer.write_all(&bytes).unwrap();
+        writer.sync_all().unwrap();
+        drop(writer);
+        let yaml = "schema_version: 9999\n";
+        fs::write(model.join("model.yaml"), yaml).unwrap();
+        assert_eq!(
+            upload
+                .finish(root, "034", bytes.len() as u64)
+                .unwrap_err()
+                .code,
+            "METADATA_CONFLICT"
+        );
+        assert_eq!(fs::read_dir(model.join("originals")).unwrap().count(), 0);
+        assert_eq!(fs::read_to_string(model.join("model.yaml")).unwrap(), yaml);
+        assert_eq!(fs::read(model.join(ORIGINAL)).unwrap(), bytes);
+    }
+
+    #[test]
     fn overlapping_uploads_do_not_overwrite() {
         let (tmp, model) = fixture();
         let root = tmp.path();
@@ -170,7 +245,10 @@ mod tests {
             "TARGET_EXISTS"
         );
         assert_eq!(
-            begin(root, "034", name).err().unwrap().code,
+            begin(root, "034", Destination::Assets, name)
+                .err()
+                .unwrap()
+                .code,
             "TARGET_EXISTS"
         );
         assert_eq!(fs::read(model.join("assets/clip.mp4")).unwrap(), b"second");
@@ -190,11 +268,17 @@ mod tests {
             "model.yaml",
             "app.exe",
         ] {
-            assert_eq!(begin(root, "034", name).err().unwrap().code, "INVALID_PATH");
+            assert_eq!(
+                begin(root, "034", Destination::Assets, name)
+                    .err()
+                    .unwrap()
+                    .code,
+                "INVALID_PATH"
+            );
         }
         let assets = model.join("assets");
         assert!(!assets.exists());
-        let (upload, mut writer) = begin(root, "034", "movie.mov").unwrap();
+        let (upload, mut writer) = begin(root, "034", Destination::Assets, "movie.mov").unwrap();
         writer.write_all(b"partial").unwrap();
         // Cancelling a request can drop the guard before the async writer.
         drop(upload);
@@ -202,7 +286,7 @@ mod tests {
         for (data, size, code) in [
             ("", 0, "INVALID_FILE"),
             ("a", 2, "INVALID_FILE"),
-            ("b", LIMIT + 1, "FILE_TOO_LARGE"),
+            ("b", Destination::Assets.limit() + 1, "FILE_TOO_LARGE"),
         ] {
             let upload = staged(root, "sample.mp4", data.as_bytes());
             assert_eq!(upload.finish(root, "034", size).unwrap_err().code, code);
@@ -251,9 +335,12 @@ mod tests {
         let (tmp, model) = fixture();
         let root = tmp.path();
         let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), model.join("originals")).unwrap();
+        assert!(begin(root, "034", Destination::Originals, "new.3mf").is_err());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
         let assets = model.join("assets");
         symlink(outside.path(), &assets).unwrap();
-        assert!(begin(root, "034", "a.mp4").is_err());
+        assert!(begin(root, "034", Destination::Assets, "a.mp4").is_err());
         fs::remove_file(&assets).unwrap();
 
         let upload = staged(root, "a.mp4", b"data");

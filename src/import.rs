@@ -39,27 +39,30 @@ fn import_source(dir: &Directory, path: &Path) -> Result<()> {
             err.into()
         }
     })?;
-    {
-        let archive = ZipArchive::new(&mut src).map_err(|_| {
-            AppError::new(
-                "INVALID_FILE",
-                format!("Could not read {name}. Check that the 3MF download is complete."),
-                format!("无法读取 3MF 文件 {name}，请确认下载已完成"),
-            )
-        })?;
-        if !archive
-            .file_names()
-            .any(|entry| entry.to_ascii_lowercase().ends_with(".model"))
-        {
-            return Err(AppError::new(
-                "INVALID_FILE",
-                format!("The file {name} contains no 3MF model data."),
-                format!("文件 {name} 缺少 3MF 模型数据"),
-            ));
-        }
-    }
+    validate_original(&mut src, name)?;
     src.rewind()?;
     copy_checked(&mut src, dir, name, open)
+}
+
+pub(crate) fn validate_original(file: &mut fs::File, name: &str) -> Result<()> {
+    let archive = ZipArchive::new(file).map_err(|_| {
+        AppError::new(
+            "INVALID_FILE",
+            format!("Could not read {name}. Check that the 3MF download is complete."),
+            format!("无法读取 3MF 文件 {name}，请确认下载已完成"),
+        )
+    })?;
+    if !archive
+        .file_names()
+        .any(|entry| entry.to_ascii_lowercase().ends_with(".model"))
+    {
+        return Err(AppError::new(
+            "INVALID_FILE",
+            format!("The file {name} contains no 3MF model data."),
+            format!("文件 {name} 缺少 3MF 模型数据"),
+        ));
+    }
+    Ok(())
 }
 
 fn next_number(lib: &Library) -> Result<String> {

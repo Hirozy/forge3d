@@ -921,6 +921,7 @@ kbd {
 .file-actions .icon {
   width: 29px;
 }
+.add-originals,
 .add-assets {
   height: 34px;
   padding: 0 12px;
@@ -1691,6 +1692,21 @@ dt {
   }
 }
 @media (max-width: 470px) {
+  .original-title {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 2px 8px;
+  }
+  .original-title span {
+    justify-self: start;
+  }
+  .original-title small {
+    grid-column: 1 / 3;
+    margin-left: 0;
+  }
+  .original-title button {
+    grid-area: 1 / 3 / 3 / 4;
+  }
   .asset-list .asset-row {
     gap: 6px;
     padding: 12px;

@@ -49,7 +49,7 @@ import { t, locale } from './i18n'
 import { recall, remember } from './preferences'
 import Viewer from './Viewer.vue'
 import Preview from './Preview.vue'
-import AssetUpload from './AssetUpload.vue'
+import FileUpload from './FileUpload.vue'
 
 const emit = defineEmits<{ visit: [model: Model] }>()
 const dialog = ref<HTMLDialogElement>()
@@ -61,6 +61,7 @@ const titles = computed(() => ({
   settings: t('settings'),
   import: t('importModel'),
   assets: t('addAttachments'),
+  originals: t('addOriginals'),
   edit: t('dialogEditTitle'),
   fork: t('dialogForkTitle'),
   view: base(f?.path || ''),
@@ -274,7 +275,7 @@ function setField(changes: Partial<Model>) {
           </button>
         </footer>
       </form>
-      <AssetUpload v-else-if="panel === 'assets'" :model="m" />
+      <FileUpload v-else-if="panel === 'assets' || panel === 'originals'" :model="m" :kind="panel" />
       <form v-else-if="panel === 'edit'" @submit.prevent="save">
         <label>{{ t('dialogModelName') }}<input v-model="form.name" required autofocus /></label>
         <div class="pair">

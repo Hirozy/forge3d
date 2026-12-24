@@ -54,8 +54,8 @@ async function fixture() {
     }),
   )
   const second = join(root, '002.Scraper')
-  await mkdir(second)
-  await copyFile(original, join(second, 'Scraper.3mf'))
+  await mkdir(join(second, 'working'), { recursive: true })
+  await copyFile(original, join(second, 'working', 'Scraper.3mf'))
   await writeFile(join(second, 'model.yaml'), 'name: 刮刀\nurl: https://example.com/item#profileId-3\n')
 }
 
@@ -138,6 +138,12 @@ async function checkLanguages(page, url) {
   await settings.getByRole('button', { name: 'Close' }).click()
   await settings.waitFor({ state: 'hidden' })
   await checkLayout(page, 'gallery-en')
+  await ui('model-002').click()
+  await page.getByRole('button', { name: 'Add originals' }).click()
+  await page.getByRole('heading', { name: 'Build library index' }).waitFor()
+  await assert.rejects(access(join(root, '002.Scraper', 'originals')), { code: 'ENOENT' })
+  await page.keyboard.press('Escape')
+  await page.getByRole('link', { name: 'Library', exact: true }).first().click()
   await ui('search').fill('暴风')
   await page.getByRole('button', { name: 'Filters' }).click()
   await page.getByLabel('Project status').selectOption('original')
@@ -262,6 +268,52 @@ async function checkAssets(page) {
   assert.deepEqual(await readFile(metadata), before)
 }
 
+async function checkOriginals(page, bytes) {
+  const ui = (id) => page.getByTestId(id)
+  const metadata = join(model, 'model.yaml')
+  const before = await readFile(metadata)
+  const dir = join(model, 'originals')
+  const project = { name: '作者更新 + V3.3MF', mimeType: 'model/3mf', buffer: bytes }
+  const another = { ...project, name: '独立零件.3mf' }
+  await ui('add-originals').click()
+  const input = ui('upload-originals')
+  const submit = ui('confirm-originals')
+  assert.equal(await input.getAttribute('accept'), '.3mf')
+  await input.setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: pixel })
+  assert(await submit.isDisabled())
+  await input.setInputFiles({ ...project, buffer: Buffer.from('damaged') })
+  await submit.click()
+  await page.locator('dialog [role=alert]').filter({ hasText: '无法读取 3MF' }).waitFor()
+  await assert.rejects(access(join(dir, project.name)), { code: 'ENOENT' })
+  await input.setInputFiles([project, another])
+  await checkLayout(page, 'add-originals')
+  await submit.click()
+  await submit.waitFor({ state: 'hidden' })
+  for (const item of [project, another]) {
+    const row = page.locator('.file').filter({ hasText: item.name })
+    await row.getByTestId('fork').waitFor()
+    await row.locator('.thumbnail img').evaluate((img) => img.decode())
+    assert.equal(await row.getByTestId('open-bambu').count(), 0)
+    assert.deepEqual(await readFile(join(dir, item.name)), bytes)
+  }
+  // A new version can keep its extension while the user chooses a different name.
+  await ui('add-originals').click()
+  await input.setInputFiles(project)
+  await submit.click()
+  await page.locator('dialog [role=alert]').filter({ hasText: '已存在' }).waitFor()
+  await page.locator('.asset-queue input').fill('作者更新 + V4')
+  await submit.click()
+  await submit.waitFor({ state: 'hidden' })
+  await page.reload()
+  await page.getByText('作者更新 + V4.3MF', { exact: true }).waitFor()
+  assert.deepEqual(await readFile(join(dir, '作者更新 + V4.3MF')), bytes)
+  assert.deepEqual(await readFile(join(dir, project.name)), bytes)
+  assert.deepEqual(await readFile(original), bytes)
+  assert.deepEqual(await readFile(metadata), before)
+  await page.locator('.filename .accent').waitFor()
+  await checkLayout(page, 'originals')
+}
+
 async function exercise(page, url) {
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
@@ -341,6 +393,7 @@ async function exercise(page, url) {
   await button('收藏').click()
   await button('取消收藏').waitFor()
   await checkAssets(page)
+  await checkOriginals(page, initial)
   await page.getByRole('link', { name: '我的收藏' }).click()
   await ui('model-034').waitFor()
   await button('打开推荐').waitFor()
@@ -437,6 +490,7 @@ async function checkPreview(port, locale = 'zh-CN') {
       .click()
     await page.locator('.detail .poster').waitFor()
     await page.getByTestId('add-assets').waitFor()
+    await page.getByTestId('add-originals').waitFor()
     const workingCount = first.files.filter((file) => file.group === 'working').length
     for (const button of ['open-bambu', 'open-orca']) {
       assert.equal(await page.getByTestId(button).count(), workingCount)
@@ -502,7 +556,7 @@ try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
         await exercise(page, url)
         console.log(
-          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, retry, refresh, edits, favorites, import, attachments, video, downloads, desktop and mobile layouts',
+          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, retry, refresh, edits, favorites, import, add originals, attachments, video, downloads, desktop and mobile layouts',
         )
       } finally {
         await browser.close()

@@ -16,10 +16,18 @@ pub(super) fn exists(dir: &Directory, name: &str) -> io::Result<bool> {
 }
 
 pub(super) fn create_temp(dir: &Directory, name: &str) -> io::Result<File> {
+    create_exclusive(dir, name, OFlags::WRONLY)
+}
+
+pub(super) fn create_upload(dir: &Directory, name: &str) -> io::Result<File> {
+    create_exclusive(dir, name, OFlags::RDWR)
+}
+
+fn create_exclusive(dir: &Directory, name: &str, access: OFlags) -> io::Result<File> {
     Ok(fs::openat(
         dir,
         name,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        access | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
         Mode::from_raw_mode(0o600),
     )?
     .into())

@@ -76,6 +76,7 @@ pub(super) fn create_temp(dir: &Directory, name: &str) -> io::Result<File> {
 pub(super) fn create_upload(dir: &Directory, name: &str) -> io::Result<File> {
     // Allow the guard to request deletion before Tokio closes its handle.
     File::options()
+        .read(true)
         .write(true)
         .create_new(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)

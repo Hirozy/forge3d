@@ -1,5 +1,4 @@
 mod actions;
-mod assets;
 mod cli;
 mod image;
 mod import;
@@ -11,6 +10,7 @@ mod platform;
 mod scan;
 mod server;
 mod types;
+mod uploads;
 
 use std::path::Path;
 pub use types::*;

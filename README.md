@@ -77,6 +77,12 @@ Click a project thumbnail to browse its plate previews. When a project includes 
 
 Forge3D sends only working copies to either slicer. The gallery's **Open preferred** shortcut uses Bambu Studio. File permissions stay unchanged, so you can still overwrite an original if you open it directly from Finder or File Explorer. **Fork copies only what you have saved to disk.** To keep the current version, fork it before overwriting the working copy. Forge3D has no automatic snapshots or rollback.
 
+## Add originals to an existing model
+
+When a designer publishes an update or a separate part, open the model and select **Add originals** under **Original files**. Choose or drop one or more `.3mf` files, then select **Add**. Each file can be up to 1 GiB.
+
+Forge3D checks each file and copies it into the current model's `originals/` folder. The model number, metadata, preferred working copy and existing files stay unchanged. If a name is taken in `originals/`, enter a new name and select **Retry**. Only failed uploads are retried. You can preview each new original and use **Fork** to create an editable copy.
+
 ## Attach a print video or other files
 
 Open a model and select **Add files** under **Attachments**. Choose or drop one or more files, then select **Upload**. Each file can be up to 4 GiB. Forge3D streams each upload to disk and saves it as one complete file in the model's `assets/` folder. The projects and `model.yaml` stay unchanged.
@@ -91,7 +97,7 @@ Each video has its own play button. If a filename is already taken, enter a new 
 | Documents and archives | PDF, TXT, MD, ZIP | Download or reveal the file |
 | Design and print files | STL, STEP, STP, OBJ, DXF, IGES, IGS, PLY, F3D, SCAD, GCODE | Download or reveal the file |
 
-You can also download or reveal the original photo or video from the viewer. To add a new 3MF project, use **Import model**.
+You can also download or reveal the original photo or video from the viewer. For 3MF files, use **Add originals** on the model page or **Import model** to create a separate model.
 
 ## Try the CLI with a temporary library
 
@@ -155,6 +161,7 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 | Open or reveal a file | `open_file`, `reveal_file` | `POST /models/{n}/open`, `POST /models/{n}/reveal` |
 | Rebuild the index | — | `POST /scan` with `{"rebuild":true}` |
 | Import local projects | — | `POST /models/import` with `multipart/form-data` fields `name`, `files`, and optional `url` |
+| Add an original to a model | — | `POST /models/{n}/originals` with one 3MF file in the `multipart/form-data` field `file` |
 | Upload an attachment | — | `POST /models/{n}/assets` with one `multipart/form-data` field named `file` |
 | Download an attachment | — | `GET /models/{n}/download?path=assets/print.mp4` |
 | View images or videos | — | `GET /models/{n}/image`, `GET /models/{n}/video` |
