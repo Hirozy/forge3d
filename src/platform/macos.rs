@@ -1,16 +1,16 @@
-use crate::{AppError, Result, actions::Launch, cli::bambu_studio_path};
+use crate::{AppError, Result, Slicer, actions::Launch, cli::slicer_path};
 use std::{
     io,
     path::Path,
     process::{Command, Stdio},
 };
 
-// macOS Launch Services locates Bambu Studio by name unless the user has
+// macOS Launch Services locates each slicer by name unless the user has
 // selected a specific .app bundle. No shell sees either path.
 fn command(path: &Path, action: Launch, configured: Option<&Path>) -> Result<Command> {
     let mut command = Command::new("/usr/bin/open");
     match action {
-        Launch::Open => {
+        Launch::Open(slicer) => {
             let app = match configured {
                 Some(app)
                     if app.is_absolute()
@@ -22,19 +22,24 @@ fn command(path: &Path, action: Launch, configured: Option<&Path>) -> Result<Com
                     app
                 }
                 Some(app) => {
+                    let key = slicer.config_key();
+                    let name = slicer.name();
                     return Err(AppError::new(
                         "INVALID_CONFIG",
                         format!(
-                            "Set bambu_studio in config.yaml to the full path of the Bambu Studio .app bundle. Could not use {}.",
+                            "Set {key} in config.yaml to the full path of the {name} .app bundle. Could not use {}.",
                             app.display()
                         ),
                         format!(
-                            "请将 config.yaml 中的 bambu_studio 设为 Bambu Studio 的 .app 完整路径。无法使用 {}",
+                            "请将 config.yaml 中的 {key} 设为 {name} 的 .app 完整路径。无法使用 {}",
                             app.display()
                         ),
                     ));
                 }
-                None => Path::new("BambuStudio"),
+                None => Path::new(match slicer {
+                    Slicer::Bambu => "BambuStudio",
+                    Slicer::Orca => "OrcaSlicer",
+                }),
             };
             command.arg("-a").arg(app);
         }
@@ -52,8 +57,8 @@ fn command(path: &Path, action: Launch, configured: Option<&Path>) -> Result<Com
 }
 
 pub(crate) fn launch(path: &Path, action: Launch) -> Result<()> {
-    let configured = if action == Launch::Open {
-        bambu_studio_path()?
+    let configured = if let Launch::Open(slicer) = action {
+        slicer_path(slicer)?
     } else {
         None
     };
@@ -66,11 +71,15 @@ pub(crate) fn launch(path: &Path, action: Launch) -> Result<()> {
         }
     });
     result.map_err(|e| match action {
-        Launch::Open => AppError::new(
-            "LAUNCH_FAILED",
-            format!("Could not start Bambu Studio. Check that it is installed or set bambu_studio in config.yaml to its .app path. {e}"),
-            format!("无法启动 Bambu Studio，请确认已安装，或在 config.yaml 中将 bambu_studio 设为 .app 路径。{e}"),
-        ),
+        Launch::Open(slicer) => {
+            let name = slicer.name();
+            let key = slicer.config_key();
+            AppError::new(
+                "LAUNCH_FAILED",
+                format!("Could not start {name}. Check that it is installed or set {key} in config.yaml to its .app path. {e}"),
+                format!("无法启动 {name}，请确认已安装，或在 config.yaml 中将 {key} 设为 .app 路径。{e}"),
+            )
+        }
         _ => AppError::new(
             "LAUNCH_FAILED",
             format!("Could not reveal the file in Finder. {e}"),
@@ -89,10 +98,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("圆钝 + 50%; $(noop).3mf");
         let app = tmp.path().join("Bambu Studio.app");
+        let orca = tmp.path().join("OrcaSlicer Beta.app");
         std::fs::create_dir(&app).unwrap();
+        std::fs::create_dir(&orca).unwrap();
         for (action, configured, args) in [
             (
-                Launch::Open,
+                Launch::Open(Slicer::Bambu),
                 None,
                 vec![
                     OsStr::new("-a"),
@@ -101,9 +112,19 @@ mod tests {
                 ],
             ),
             (
-                Launch::Open,
+                Launch::Open(Slicer::Bambu),
                 Some(app.as_path()),
                 vec![OsStr::new("-a"), app.as_os_str(), path.as_os_str()],
+            ),
+            (
+                Launch::Open(Slicer::Orca),
+                None,
+                vec![OsStr::new("-a"), OsStr::new("OrcaSlicer"), path.as_os_str()],
+            ),
+            (
+                Launch::Open(Slicer::Orca),
+                Some(orca.as_path()),
+                vec![OsStr::new("-a"), orca.as_os_str(), path.as_os_str()],
             ),
             (
                 Launch::RevealFile,
@@ -116,11 +137,11 @@ mod tests {
             assert_eq!(cmd.get_program(), "/usr/bin/open");
             assert_eq!(cmd.get_args().collect::<Vec<_>>(), args);
         }
-        assert_eq!(
-            command(&path, Launch::Open, Some(tmp.path()))
-                .unwrap_err()
-                .code,
-            "INVALID_CONFIG"
-        );
+        for slicer in [Slicer::Bambu, Slicer::Orca] {
+            let error = command(&path, Launch::Open(slicer), Some(tmp.path())).unwrap_err();
+            assert_eq!(error.code, "INVALID_CONFIG");
+            assert!(error.message.contains(slicer.config_key()));
+            assert!(error.zh_message.contains(slicer.name()));
+        }
     }
 }

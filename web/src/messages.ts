@@ -15,13 +15,12 @@ export const messages = {
   revealFile: windows
     ? ['Show in File Explorer', '在文件资源管理器中显示']
     : ['Show in Finder', '在 Finder 中显示'],
-  openBambu: ['Open in Bambu Studio', '用 Bambu Studio 打开'],
+  openIn: ['Open in {slicer}', '用 {slicer} 打开'],
   author: ['Author', '作者'],
   category: ['Category', '分类'],
   tags: ['Tags', '标签'],
   notes: ['Notes', '备注'],
   cover: ['Cover', '封面'],
-  open: ['Open', '打开'],
   loading: ['Loading…', '正在加载…'],
   files: ['Files', '文件'],
   modelCount: ['{count} model | {count} models', '{count} 个模型'],
@@ -76,8 +75,8 @@ export const messages = {
   browse: ['Browse library', '浏览模型库'],
   noRecent: ['No recently opened models', '还没有打开记录'],
   recentHint: [
-    'Models you open in Bambu Studio from this browser appear here.',
-    '通过这个浏览器用 Bambu Studio 打开过的模型会显示在这里。',
+    'Models you open in Bambu Studio or OrcaSlicer from this browser appear here.',
+    '通过这个浏览器用 Bambu Studio 或 OrcaSlicer 打开过的模型会显示在这里。',
   ],
   empty: ['Your library is empty', '模型库里还没有工程'],
   importHint: [
@@ -97,8 +96,8 @@ export const messages = {
   folder: ['Open folder', '打开目录'],
   protected: ['Protected', '原件保护'],
   firstFork: [
-    'Fork a project below to edit a working copy in Bambu Studio.',
-    '从下方的工程 Fork 一份工作副本，即可在 Bambu Studio 中编辑。',
+    'Fork a project below to edit a working copy in Bambu Studio or OrcaSlicer.',
+    '从下方的工程 Fork 一份工作副本，即可在 Bambu Studio 或 OrcaSlicer 中编辑。',
   ],
   previewFile: ['Preview {name}', '预览 {name}'],
   forkedFrom: ['Forked from {name}', '来自 {name}'],
@@ -124,7 +123,7 @@ export const messages = {
   incomplete: ['The scan was incomplete. Check the library warnings.', '扫描不完整，请检查模型库中的警告。'],
   indexed: ['Library index created', '已建立模型库索引'],
   saved: ['Saved', '已保存'],
-  opened: ['Sent to Bambu Studio', '已交给 Bambu Studio 打开'],
+  opened: ['Sent to {slicer}', '已交给 {slicer} 打开'],
   revealed: windows
     ? ['Shown in File Explorer', '已在文件资源管理器中显示']
     : ['Shown in Finder', '已在 Finder 中显示'],

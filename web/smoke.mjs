@@ -18,6 +18,13 @@ const original = join(model, 'Stormbreaker + V2.3mf')
 const db = join(root, '.forge3d', 'library.db')
 
 async function fixture() {
+  // Exercise launch failures without touching installed applications or user settings.
+  const config = join(scratch, '.config', 'forge3d')
+  await mkdir(config, { recursive: true })
+  await writeFile(
+    join(config, 'config.yaml'),
+    'bambu_studio: ~/MissingBambu/Studio\norca_slicer: ~/MissingOrca/OrcaSlicer\n',
+  )
   const types = `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
     <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
     <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
@@ -57,6 +64,7 @@ async function fixture() {
 function start() {
   const child = spawn(binary, ['--root', root, 'serve', '--port', '0'], {
     cwd: scratch,
+    env: { ...process.env, HOME: scratch, USERPROFILE: scratch },
     stdio: ['ignore', 'ignore', 'pipe'],
   })
   const closed = new Promise((resolve) => child.once('close', resolve))
@@ -182,6 +190,8 @@ async function exercise(page, url) {
   await ui('model-002').waitFor({ state: 'hidden' })
   await ui('model-034').click()
   await ui('fork').waitFor()
+  assert.equal(await ui('open-orca').count(), 0)
+  assert.equal(await ui('open-bambu').count(), 0)
   await checkLayout(page, 'detail')
   await ui('fork').click()
   await ui('confirm-index').waitFor()
@@ -191,6 +201,8 @@ async function exercise(page, url) {
   const name = '圆钝 + PETG'
   await ui('fork-name').fill(name)
   await access(db)
+  assert(await page.getByRole('radio', { name: '用 Bambu Studio 打开' }).isChecked())
+  await ui('after-orca').waitFor()
   await ui('after-none').click()
   await checkLayout(page, 'fork')
   const [response] = await Promise.all([
@@ -207,12 +219,31 @@ async function exercise(page, url) {
   assert.deepEqual(await readFile(target), initial)
   assert.notEqual((await stat(target)).ino, (await stat(original)).ino)
   await page.getByText(name).first().waitFor()
+  // Check both editor buttons on the same working file. The server reads
+  // distinct invalid app paths from the isolated configuration above.
+  for (const [slicer, missing] of [
+    ['bambu', 'MissingBambu'],
+    ['orca', 'MissingOrca'],
+  ]) {
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/models/034/open')),
+      ui('open-' + slicer).click(),
+    ])
+    const body = response.request().postDataJSON()
+    assert.equal(body.path, result.path)
+    assert.equal(body.slicer ?? 'bambu', slicer)
+    const error = await response.json()
+    assert.equal(error.code, 'INVALID_CONFIG')
+    assert(error.message.includes(missing), error.message)
+    await page.locator('.toast').filter({ hasText: missing }).getByRole('button').click()
+  }
   const saveAs = '外部另存为'
   await copyFile(target, join(model, 'working', saveAs + '.3mf'))
   await page.getByText(saveAs).first().waitFor({ timeout: 5000 })
   await checkLayout(page, 'updated')
   const button = (name) => page.getByRole('button', { name, exact: true })
   await button(name + '.3mf').click()
+  await page.getByRole('dialog').getByRole('button', { name: '用 OrcaSlicer 打开' }).waitFor()
   await button('设为推荐文件').click()
   await page.locator('.filename .accent').waitFor()
   await button('编辑信息').click()
@@ -252,6 +283,30 @@ async function exercise(page, url) {
     .filter({ hasText: 'already exists at working/' + name + '.3mf' })
     .waitFor()
   await checkLayout(page, 'fork-en')
+  // A failed launch leaves a real copy on disk. Retry only opens that copy.
+  await ui('fork-name').fill('Orca + PETG')
+  await ui('after-orca').click()
+  const [fork] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/models/034/fork')),
+    ui('confirm-fork').click(),
+  ])
+  const created = await fork.json()
+  assert.equal(created.created, true)
+  assert.equal(created.after_status, 'failed')
+  assert.equal(created.path, 'working/Orca + PETG.3mf')
+  assert(created.warnings.some((message) => message.includes('MissingOrca')))
+  assert.deepEqual(await readFile(join(model, created.path)), initial)
+  await ui('retry-open').waitFor()
+  await checkLayout(page, 'orca-retry')
+  await page.route('**/api/v1/models/034/open', (route) => route.fulfill({ json: { ok: true } }))
+  const [retry] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith('/models/034/open')),
+    ui('retry-open').click(),
+  ])
+  assert.deepEqual(retry.postDataJSON(), { path: created.path, slicer: 'orca' })
+  await page.getByText('Sent to OrcaSlicer', { exact: true }).waitFor()
+  await ui('fork').last().click()
+  assert(await ui('after-orca').locator('input').isChecked())
   assert.deepEqual(await readFile(target), initial)
   assert.deepEqual(await readFile(original), initial)
   assert.deepEqual(errors, [])
@@ -293,6 +348,10 @@ async function checkPreview(port, locale = 'zh-CN') {
       .first()
       .click()
     await page.locator('.detail .poster').waitFor()
+    const workingCount = first.files.filter((file) => file.group === 'working').length
+    for (const button of ['open-bambu', 'open-orca']) {
+      assert.equal(await page.getByTestId(button).count(), workingCount)
+    }
     await page.locator('.detail img').evaluateAll((imgs) =>
       Promise.all(
         imgs.map((img) => {
@@ -354,7 +413,7 @@ try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
         await exercise(page, url)
         console.log(
-          'PASS · English and Chinese · gallery, indexing, Fork, refresh, edits, favorites, import, desktop and mobile layouts',
+          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, retry, refresh, edits, favorites, import, desktop and mobile layouts',
         )
       } finally {
         await browser.close()

@@ -6,7 +6,7 @@ use crate::metadata::{
 };
 use crate::platform::fs::{Directory, file_info};
 use crate::scan::scan;
-use crate::{AppError, FileEntry, ForkRequest, ForkResult, Model, Patch, Result, details};
+use crate::{AppError, FileEntry, ForkRequest, ForkResult, Model, Patch, Result, Slicer, details};
 use serde_yaml::{Mapping, Value};
 use std::fs::File;
 use std::io;
@@ -229,9 +229,17 @@ fn fork_with(
             "请在 working/ 或 X2D/ 中指定不同的 3MF 文件",
         ));
     }
+    let slicer = r.slicer;
     let mut result = commit_fork(root, number, r)?;
     if result.after_status != "none"
-        && let Err(e) = launch_with(root, number, &result.path, &result.after_status, open)
+        && let Err(e) = launch_with(
+            root,
+            number,
+            &result.path,
+            &result.after_status,
+            slicer,
+            open,
+        )
     {
         result.after_status = "failed".into();
         result.warn(
@@ -242,13 +250,13 @@ fn fork_with(
     Ok(result)
 }
 
-pub fn launch(root: &Path, number: &str, path: &str, action: &str) -> Result<()> {
-    launch_with(root, number, path, action, crate::platform::launch)
+pub fn launch(root: &Path, number: &str, path: &str, action: &str, slicer: Slicer) -> Result<()> {
+    launch_with(root, number, path, action, slicer, crate::platform::launch)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Launch {
-    Open,
+    Open(Slicer),
     RevealFile,
     RevealFolder,
 }
@@ -258,6 +266,7 @@ fn launch_with(
     number: &str,
     path: &str,
     action: &str,
+    slicer: Slicer,
     open: impl FnOnce(&Path, Launch) -> Result<()>,
 ) -> Result<()> {
     if !matches!(action, "open" | "reveal") {
@@ -306,7 +315,7 @@ fn launch_with(
             "文件有硬链接，请先创建独立副本",
         ));
     }
-    open(&full, Launch::Open)
+    open(&full, Launch::Open(slicer))
 }
 
 fn ensure_writable(m: &Model) -> Result<()> {
@@ -565,7 +574,7 @@ pub(crate) mod tests {
         ForkRequest {
             source: ORIGINAL.into(),
             target: target.into(),
-            after: String::new(),
+            ..Default::default()
         }
     }
 
@@ -577,13 +586,15 @@ pub(crate) mod tests {
     fn workflow() {
         let (tmp, dir) = fixture();
         let root = tmp.path();
-        for (path, code) in [(ORIGINAL, "INVALID_PATH"), ("", "NO_PREFERRED_FILE")] {
-            assert_eq!(
-                launch_with(root, "034", path, "open", deny_open)
-                    .unwrap_err()
-                    .code,
-                code
-            );
+        for slicer in [Slicer::Bambu, Slicer::Orca] {
+            for (path, code) in [(ORIGINAL, "INVALID_PATH"), ("", "NO_PREFERRED_FILE")] {
+                assert_eq!(
+                    launch_with(root, "034", path, "open", slicer, deny_open)
+                        .unwrap_err()
+                        .code,
+                    code
+                );
+            }
         }
         let mut req = request("working/50% 圆钝 + PETG.3mf");
         req.after = "reveal".into();
@@ -616,7 +627,8 @@ pub(crate) mod tests {
         );
         patch.preferred = Some(req.target.clone());
         update(root, "034", patch.clone()).unwrap();
-        launch_with(root, "034", "", "open", &mut capture).unwrap();
+        launch_with(root, "034", "", "open", Slicer::Bambu, &mut capture).unwrap();
+        launch_with(root, "034", "", "open", Slicer::Orca, &mut capture).unwrap();
         assert_eq!(
             update(root, "034", patch).unwrap_err().code,
             "METADATA_CONFLICT"
@@ -635,20 +647,42 @@ pub(crate) mod tests {
         assert_eq!(fs::read(dir.join(&second.target)).unwrap(), before);
         fs::rename(&target, dir.join("working/另存.3mf")).unwrap();
         assert_eq!(
-            launch_with(root, "034", "", "open", deny_open)
+            launch_with(root, "034", "", "open", Slicer::Orca, deny_open)
                 .unwrap_err()
                 .code,
             "NO_PREFERRED_FILE"
         );
-        launch_with(root, "034", "", "reveal", &mut capture).unwrap();
+        launch_with(root, "034", "", "reveal", Slicer::Bambu, &mut capture).unwrap();
         assert_eq!(
             calls,
             vec![
                 (Launch::RevealFile, target.clone()),
-                (Launch::Open, target),
+                (Launch::Open(Slicer::Bambu), target.clone()),
+                (Launch::Open(Slicer::Orca), target),
                 (Launch::RevealFolder, dir)
             ]
         );
+    }
+
+    #[test]
+    fn fork_opens_only_the_new_copy_in_the_selected_slicer() {
+        let (tmp, dir) = fixture();
+        let original = fs::read(dir.join(ORIGINAL)).unwrap();
+        let mut r = request("working/双色 + 50%.3mf");
+        r.after = "open".into();
+        r.slicer = Slicer::Orca;
+        let target = dir.join(&r.target);
+        let mut opened = None;
+        let result = fork_with(tmp.path(), "034", r, |path, action| {
+            opened = Some((action, path.to_path_buf()));
+            fs::write(path, "edited in OrcaSlicer")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(opened, Some((Launch::Open(Slicer::Orca), target)));
+        assert_eq!(result.after_status, "open");
+        assert!(result.created && result.warnings.is_empty());
+        assert_eq!(fs::read(dir.join(ORIGINAL)).unwrap(), original);
     }
 
     #[test]
@@ -657,7 +691,7 @@ pub(crate) mod tests {
         let mut r = request("working/副本.3mf");
         r.after = "open".into();
         let res = fork_with(tmp.path(), "034", r.clone(), |_, action| {
-            assert_eq!(action, Launch::Open);
+            assert_eq!(action, Launch::Open(Slicer::Bambu));
             Err(AppError::new(
                 "LAUNCH_FAILED",
                 "Could not start Bambu Studio.",
@@ -698,12 +732,21 @@ pub(crate) mod tests {
         assert!(!dir.join("model.yaml").exists());
         fs::create_dir(dir.join("working")).unwrap();
         fs::hard_link(dir.join(ORIGINAL), dir.join("working/linked.3mf")).unwrap();
-        assert_eq!(
-            launch_with(tmp.path(), "034", "working/linked.3mf", "open", deny_open)
+        for slicer in [Slicer::Bambu, Slicer::Orca] {
+            assert_eq!(
+                launch_with(
+                    tmp.path(),
+                    "034",
+                    "working/linked.3mf",
+                    "open",
+                    slicer,
+                    deny_open
+                )
                 .unwrap_err()
                 .code,
-            "INVALID_PATH"
-        );
+                "INVALID_PATH"
+            );
+        }
     }
 
     #[cfg(windows)]

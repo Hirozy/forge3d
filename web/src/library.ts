@@ -229,11 +229,15 @@ export function opened(m: Model) {
   recent.value = [m.number, ...recent.value.filter((n) => n !== m.number)].slice(0, 100)
   remember(recentKey(), JSON.stringify(recent.value))
 }
-export function launch(m: Model, action: 'open' | 'reveal', path = '') {
+export const slicers = { bambu: 'Bambu Studio', orca: 'OrcaSlicer' } as const
+export type Slicer = keyof typeof slicers
+export const slicerOptions = (slicer: Slicer) => (slicer === 'orca' ? { slicer } : {})
+
+export function launch(m: Model, action: 'open' | 'reveal', path = '', slicer: Slicer = 'bambu') {
   run(async () => {
-    await api(endpoint(m) + '/' + action, { path })
+    await api(endpoint(m) + '/' + action, action === 'open' ? { path, ...slicerOptions(slicer) } : { path })
     if (action === 'open') opened(m)
-    notify(action === 'open' ? t('opened') : t('revealed'))
+    notify(action === 'open' ? t('opened', { slicer: slicers[slicer] }) : t('revealed'))
     close()
   })
 }

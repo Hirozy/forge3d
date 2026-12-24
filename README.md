@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Forge3D manages a local library of 3MF models on macOS and Windows. Find a model by cover, name, or number, reveal it in Finder or File Explorer, and edit working copies in Bambu Studio. Use **Fork** to keep the current version and start an independent copy.
+Forge3D manages a local library of 3MF models on macOS and Windows. Find a model by cover, name, or number, reveal it in Finder or File Explorer, and edit working copies in Bambu Studio or OrcaSlicer. Use **Fork** to keep the current version and start an independent copy.
 
 ## Install and run
 
@@ -26,24 +26,32 @@ Open the [local gallery](http://127.0.0.1:7331/). The server listens only on the
 
 **An unindexed library opens in preview mode.** Check the directory before selecting **Build index**. This creates `.forge3d/library.db` without moving originals or generating `model.yaml` files for every model. Forge3D automatically refreshes indexed libraries.
 
-### Library and Bambu Studio settings
+### Library and slicer settings
 
 | | macOS | Windows |
 | --- | --- | --- |
 | Default workspace | `~/Forge3D` | `%USERPROFILE%\Forge3D` |
 | Optional configuration | `~/.config/forge3d/config.yaml` | `%USERPROFILE%\.config\forge3d\config.yaml` |
-| Default editor lookup | Launch Services by app name | Registry, then `%ProgramFiles%\Bambu Studio\bambu-studio.exe` |
+| Default editor lookup | Launch Services by app name | Registry, then standard installation folders |
 
 The library directory must exist. Forge3D uses `--root` first, then `root` in the configuration file, then the default workspace. Both `serve` and `mcp` use the default workspace as their working directory if it exists. CLI import paths are relative to the directory where you ran the command. Startup leaves your configuration and file layout unchanged.
 
-For example, if the library is in a `Models` subdirectory and Bambu Studio is installed on drive D, use the following Windows configuration. Both settings are optional. In YAML, `~` refers to the user's home directory on either platform.
+Forge3D looks up each slicer separately. To override automatic lookup, set the path to that application in `config.yaml`. All fields are optional. For example, on macOS you can use the following settings.
 
 ```yaml
 root: ~/Forge3D/Models
-bambu_studio: 'D:\Apps\Bambu Studio\bambu-studio.exe'
+bambu_studio: /Applications/BambuStudio.app
+orca_slicer: /Applications/OrcaSlicer.app
 ```
 
-On macOS you can set `bambu_studio` to a bundle such as `/Applications/BambuStudio.app`. An explicit path takes precedence over automatic lookup. If it is invalid, fix or remove it and retry opening the existing copy.
+On Windows, Forge3D also checks the [per-user and system-wide OrcaSlicer installation folders](https://github.com/OrcaSlicer/OrcaSlicer/blob/main/packaging/windows/orca-slicer.nsi#L68-L81). For custom installations, use the full executable paths in single quotes.
+
+```yaml
+bambu_studio: 'D:\Apps\Bambu Studio\bambu-studio.exe'
+orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
+```
+
+On either platform, `~` refers to the user's home directory. An explicit path takes precedence over automatic lookup. If it is invalid, fix or remove it and retry opening the existing copy.
 
 ### Build from source
 
@@ -62,12 +70,12 @@ CLI help, prompts, and errors are always in English. Model names, filenames, and
 To add a model to an empty library, build the index, select **Import model**, enter a name, and choose one or more local 3MF files. Forge3D assigns the next number and copies the originals into the new model's `originals/` directory. Search existing models by name, number, author, or tag, and filter by category or favorites.
 
 1. Open a model in the gallery to see its originals and working copies. Forge3D reads cover images and plate previews from the project. Check filenames carefully because projects with different settings can have identical previews.
-2. Select **Fork** on an original or a working copy and name the new file. Choose whether to open it in Bambu Studio, reveal it in the file manager, or just create the copy.
-3. Edit the copy in Bambu Studio and save with `⌘S` on macOS or `Ctrl+S` on Windows. The web interface refreshes automatically. If you use **Save As** in the same model's `working/` directory, the new file appears in the list too.
+2. Select **Fork** on an original or a working copy and name the new file. Choose **Open in Bambu Studio**, **Open in OrcaSlicer**, the file manager, or **Create only**. The browser remembers the last choice.
+3. To reopen a working copy, select **Bambu Studio** or **OrcaSlicer** next to the file. Save with `⌘S` on macOS or `Ctrl+S` on Windows. The web interface refreshes automatically. If you use **Save As** in the same model's `working/` directory, the new file appears in the list too.
 
 Click a project thumbnail to browse its plate previews. When a project includes pictures from the designer, you can view them on the model page. Set a preferred working copy to open it directly from the gallery.
 
-Forge3D opens only working copies in Bambu Studio. File permissions stay unchanged, so you can still overwrite an original if you open it directly from Finder or File Explorer. **Fork copies only what you have saved to disk.** To keep the current version, fork it before overwriting the working copy. Forge3D has no automatic snapshots or rollback.
+Forge3D sends only working copies to either slicer. The gallery's **Open preferred** shortcut uses Bambu Studio. File permissions stay unchanged, so you can still overwrite an original if you open it directly from Finder or File Explorer. **Fork copies only what you have saved to disk.** To keep the current version, fork it before overwriting the working copy. Forge3D has no automatic snapshots or rollback.
 
 ## Try the CLI with a temporary library
 
@@ -135,6 +143,8 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 Build the index before using HTTP to import files, edit metadata, or fork a project. For media requests, set the `path` query parameter to a file path relative to the model directory. For images, also set `kind` to `cover`, `plate`, `picture` (designer photo), or `asset` (image attachment). Use the `plate` parameter for the plate number or the 1-based designer photo number.
 
 To update metadata or change the preferred file, include the `revision` returned by the model details request. If you receive `METADATA_CONFLICT`, reload the details and merge your changes.
+
+To select OrcaSlicer, use `--slicer orca` with `file open` or `file fork --after open`. For example, `forge3d file open 034 --path "working/Color test.3mf" --slicer orca` opens an existing copy. The corresponding HTTP and MCP operations accept `"slicer": "orca"` or `"slicer": "bambu"` (default).
 
 For a fork, supply `source` and `target` paths relative to the model directory. The optional `after` parameter defaults to `none` and also accepts `open` or `reveal`. Choose another filename if you receive `TARGET_EXISTS`. When `created` is `true`, the copy already exists at the returned `path`. If the application failed to open, retry only the open action.
 

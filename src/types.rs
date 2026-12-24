@@ -286,6 +286,33 @@ pub struct Patch {
     pub preferred: Option<String>,
 }
 
+/// Clients choose an editor by name. Only local configuration can supply a path.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Slicer {
+    #[default]
+    Bambu,
+    Orca,
+}
+
+impl Slicer {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bambu => "Bambu Studio",
+            Self::Orca => "OrcaSlicer",
+        }
+    }
+
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::Bambu => "bambu_studio",
+            Self::Orca => "orca_slicer",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForkRequest {
@@ -293,6 +320,8 @@ pub struct ForkRequest {
     pub target: String,
     #[serde(default)]
     pub after: String,
+    #[serde(default)]
+    pub slicer: Slicer,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, clap::Args)]

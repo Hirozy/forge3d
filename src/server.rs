@@ -1,8 +1,8 @@
 //! Loopback-only HTTP service. The browser can select an indexed relative
 //! path but never passes a local source path to the import or media APIs.
 use crate::{
-    AppError, ForkRequest, Library, Patch, Result, SearchInput, actions, details, image, import,
-    index, launch_result, scan,
+    AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, details, image,
+    import, index, launch_result, scan,
 };
 use axum::{
     Extension, Json, Router,
@@ -450,6 +450,7 @@ async fn fork(
 #[serde(deny_unknown_fields, default)]
 struct LaunchRequest {
     path: String,
+    slicer: Slicer,
 }
 
 async fn launch(
@@ -463,7 +464,9 @@ async fn launch(
         "reveal"
     };
     let args: LaunchRequest = parse(request).await?;
-    let value = blocking(move || launch_result(&api.root, &number, &args.path, action)).await?;
+    let value =
+        blocking(move || launch_result(&api.root, &number, &args.path, action, args.slicer))
+            .await?;
     Ok(Json(value).into_response())
 }
 
@@ -891,6 +894,32 @@ pub(crate) mod tests {
             409
         );
         assert!(!tmp.path().join(".forge3d").exists());
+    }
+
+    #[tokio::test]
+    async fn open_and_fork_accept_only_known_slicers() {
+        let (tmp, _) = fixture();
+        let app = app(&tmp);
+        assert_eq!(request(&app, "POST", "/scan", "", WRITE).await.0, 200);
+        for (payload, expected) in [
+            (r#"{"path":"A+B.3mf"}"#, "INVALID_PATH"),
+            (r#"{"path":"A+B.3mf","slicer":"orca"}"#, "INVALID_PATH"),
+            (r#"{"slicer":"orca"}"#, "NO_PREFERRED_FILE"),
+            (r#"{"slicer":"bambu"}"#, "NO_PREFERRED_FILE"),
+            (r#"{"slicer":"/tmp/other"}"#, "INVALID_REQUEST"),
+            (r#"{"orca_slicer":"/tmp/other"}"#, "INVALID_REQUEST"),
+        ] {
+            let (_, _, data) = request(&app, "POST", "/models/034/open", payload, WRITE).await;
+            assert_eq!(
+                serde_json::from_slice::<Value>(&data).unwrap()["code"],
+                expected
+            );
+        }
+        let payload =
+            r#"{"source":"A+B.3mf","target":"working/copy.3mf","after":"open","slicer":"other"}"#;
+        let (status, _, _) = request(&app, "POST", "/models/034/fork", payload, WRITE).await;
+        assert_eq!(status, 400);
+        assert!(!tmp.path().join("034.暴风/working").exists());
     }
 
     #[tokio::test]

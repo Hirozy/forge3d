@@ -24,6 +24,7 @@ import {
   cover,
   favorite,
   launch,
+  slicers,
   writable,
   show,
   size,
@@ -129,7 +130,12 @@ function inspect(f: Entry) {
             {{ t('firstFork') }}
           </div>
           <div v-else class="rows">
-            <div v-for="f in g.rows" :key="f.path" class="file">
+            <div
+              v-for="f in g.rows"
+              :key="f.path"
+              class="file"
+              :class="{ 'working-file': g.key === 'working' }"
+            >
               <button
                 class="thumbnail"
                 @click="inspect(f)"
@@ -166,14 +172,19 @@ function inspect(f: Entry) {
                 <p v-if="f.warning" class="accent">{{ f.warning }}</p>
               </div>
               <div class="file-actions">
-                <button
-                  v-if="g.key === 'working'"
-                  class="primary"
-                  @click="launch(model, 'open', f.path)"
-                  :title="t('openBambu')"
-                >
-                  <ExternalLink :size="15" />{{ t('open') }}
-                </button>
+                <div v-if="g.key === 'working'" class="slicer-actions">
+                  <button
+                    v-for="(label, slicer) in slicers"
+                    :key="slicer"
+                    :data-testid="'open-' + slicer"
+                    :class="slicer === 'bambu' ? 'primary' : 'outline accent'"
+                    :title="t('openIn', { slicer: label })"
+                    :aria-label="t('openIn', { slicer: label })"
+                    @click="launch(model, 'open', f.path, slicer)"
+                  >
+                    <ExternalLink :size="15" />{{ label }}
+                  </button>
+                </div>
                 <button
                   class="outline"
                   data-testid="fork"

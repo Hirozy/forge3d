@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-Forge3D 在 macOS 和 Windows 上管理本地 3MF 模型库。按封面、名称或编号找到模型后，可以在 Finder 或文件资源管理器中定位文件，也可以用 Bambu Studio 编辑工作文件。想保留当前版本时，先用 Fork 创建独立副本。
+Forge3D 在 macOS 和 Windows 上管理本地 3MF 模型库。按封面、名称或编号找到模型后，可以在 Finder 或文件资源管理器中定位文件，也可以用 Bambu Studio 或 OrcaSlicer 编辑工作文件。想保留当前版本时，先用 Fork 创建独立副本。
 
 ## 安装与启动
 
@@ -26,24 +26,32 @@ New-Item -ItemType Directory -Force "$env:USERPROFILE\Forge3D" | Out-Null
 
 **首次打开未建索引的库时，网页仅预览。** 确认目录后再选择「建立索引」。此操作创建 `.forge3d/library.db`，不移动原件，也不批量生成 `model.yaml`。已有索引的库会自动刷新。
 
-### 模型库与 Bambu Studio 设置
+### 模型库与切片软件设置
 
 | 设置 | macOS | Windows |
 | --- | --- | --- |
 | 默认工作目录 | `~/Forge3D` | `%USERPROFILE%\Forge3D` |
 | 配置文件（可选） | `~/.config/forge3d/config.yaml` | `%USERPROFILE%\.config\forge3d\config.yaml` |
-| 自动查找 Bambu Studio | 由系统按应用名查找 | 先查注册表，再查 `%ProgramFiles%\Bambu Studio\bambu-studio.exe` |
+| 自动查找切片软件 | 由系统按应用名查找 | 先查注册表，再查常用安装目录 |
 
 模型库目录必须存在。程序依次采用 `--root`、配置文件中的 `root` 和默认工作目录。`serve` 和 `mcp` 启动时会进入默认工作目录。如果目录不存在，进程沿用启动时所在的目录。CLI 导入文件的相对路径以调用命令时的目录为准。启动时不会改写配置或迁移文件。
 
-例如，在 Windows 上，模型放在默认工作目录下的 `Models` 子目录，Bambu Studio 安装在 D 盘，可以这样配置。两项都可以省略。两个系统都可在配置中用 `~` 指代用户主目录。
+Forge3D 会分别查找两款切片软件。需要手动指定时，在 `config.yaml` 中填写对应的应用路径即可。以下是 macOS 配置示例，各项均可省略。
 
 ```yaml
 root: ~/Forge3D/Models
-bambu_studio: 'D:\Apps\Bambu Studio\bambu-studio.exe'
+bambu_studio: /Applications/BambuStudio.app
+orca_slicer: /Applications/OrcaSlicer.app
 ```
 
-macOS 上的 `bambu_studio` 可填写应用路径，例如 `/Applications/BambuStudio.app`。手动指定的路径优先。如果路径无效，请修正或删除这一项，然后重新打开已有副本。
+Windows 版也会检查 [OrcaSlicer 的个人和全局安装目录](https://github.com/OrcaSlicer/OrcaSlicer/blob/main/packaging/windows/orca-slicer.nsi#L68-L81)。如果安装在其他位置，请填写 `.exe` 文件的完整路径，并用单引号包裹。
+
+```yaml
+bambu_studio: 'D:\Apps\Bambu Studio\bambu-studio.exe'
+orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
+```
+
+两个系统都可在配置中用 `~` 指代用户主目录。手动指定的路径优先。如果路径无效，请修正或删除这一项，再打开已有副本。
 
 ### 从源码构建
 
@@ -62,12 +70,12 @@ macOS 上的 `bambu_studio` 可填写应用路径，例如 `/Applications/BambuS
 空库建好索引后，选择「导入模型」，填写模型名称并选取一个或多个本机 3MF 文件。Forge3D 分配下一个编号，将原件复制到新模型的 `originals/` 目录。已有模型可按名称、编号、作者或标签搜索，也可按分类和收藏筛选。
 
 1. 在图库中打开模型，查看原始文件和工作文件。封面和打印盘预览来自工程内嵌图片，参数不同的工程也可能显示相同的图片，请核对文件名。
-2. 对原件或已有工作文件执行 Fork，输入副本文件名。可以在创建后打开 Bambu Studio、在系统文件管理器中显示副本，或仅创建文件。
-3. 在 Bambu Studio 中编辑。macOS 按 `⌘S` 保存，Windows 按 `Ctrl+S` 保存。网页会自动刷新。另存到同一模型的 `working/` 目录后，新文件也会出现在列表中。
+2. 对原件或已有工作文件执行 Fork，输入副本文件名。可以选用 Bambu Studio 或 OrcaSlicer 打开副本，也可以在文件管理器中显示副本，或仅创建文件。浏览器会记住上次选择。
+3. 再次编辑时，点击工作文件旁的「Bambu Studio」或「OrcaSlicer」。macOS 按 `⌘S` 保存，Windows 按 `Ctrl+S` 保存。网页会自动刷新。另存到同一模型的 `working/` 目录后，新文件也会出现在列表中。
 
 点击工程缩略图可查看各打印盘的预览图。工程中有作者提供的展示图时，也可在模型详情页浏览。将常用的工作文件设为推荐文件后，可从图库直接打开它。
 
-Forge3D 只把工作文件交给 Bambu Studio 编辑，不修改原件的系统权限。通过 Finder 或文件资源管理器自行打开原件后仍可覆盖它。**Fork 只复制已经保存到磁盘的内容。** 覆盖工作文件前若要保留旧版，请先创建副本。程序没有自动快照或回滚功能。
+无论选择哪款切片软件，Forge3D 都只会用它打开工作副本。图库的「打开推荐」默认使用 Bambu Studio。Forge3D 不修改原件的系统权限。通过 Finder 或文件资源管理器自行打开原件后仍可覆盖它。**Fork 只复制已经保存到磁盘的内容。** 覆盖工作文件前若要保留旧版，请先创建副本。程序没有自动快照或回滚功能。
 
 ## 用临时库试用命令行
 
@@ -135,6 +143,8 @@ args = ["mcp"]
 通过 HTTP 导入文件、更新模型或创建副本前，须先建立索引。查看图片或视频时，查询参数 `path` 使用模型内的相对路径。图片还需指定 `kind`，可选 `cover`（封面）、`plate`（打印盘）、`picture`（作者展示图）或 `asset`（图片附件）。用 `plate` 参数指定盘号或从 1 开始的展示图序号。
 
 更新模型信息或推荐文件时，传回详情中的 `revision`。遇到 `METADATA_CONFLICT` 时，重新读取详情并合并修改。
+
+要指定 OrcaSlicer，在 `file open` 或 `file fork --after open` 命令中加上 `--slicer orca`。例如，`forge3d file open 034 --path "working/配色试验.3mf" --slicer orca` 会打开已有副本。对应的 HTTP 和 MCP 接口接受 `"slicer": "orca"` 或 `"slicer": "bambu"`，默认使用 Bambu Studio。
 
 Fork 使用模型内的相对路径 `source` 和 `target`。可选参数 `after` 默认为 `none`，也可传 `open` 或 `reveal`。收到 `TARGET_EXISTS` 时另选文件名。若结果中 `created` 为 `true`，副本已保存在返回的 `path`，打开失败时只需重试打开。
 

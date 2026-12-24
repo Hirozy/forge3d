@@ -33,6 +33,8 @@ import {
   api,
   patch,
   launch,
+  slicers,
+  slicerOptions,
   media,
   project,
   endpoint,
@@ -40,6 +42,7 @@ import {
   opened,
   ApiError,
   type Model,
+  type Slicer,
 } from './library'
 import { t, locale } from './i18n'
 import { recall, remember } from './preferences'
@@ -139,7 +142,7 @@ function rebuild() {
 
 const name = ref('')
 const savedAction = recall('after', 'open')
-const after = ref(['open', 'reveal', 'none'].includes(savedAction) ? savedAction : 'open')
+const after = ref(['open', 'orca', 'reveal', 'none'].includes(savedAction) ? savedAction : 'open')
 const target = computed(() => 'working/' + name.value.trim().replace(/\.3mf$/i, '') + '.3mf')
 const suggestion = ref('')
 if (panel.value === 'fork') {
@@ -153,25 +156,35 @@ interface ForkResult {
   after_status: string
   warnings?: string[]
 }
-const created = ref<ForkResult>()
+const created = ref<ForkResult & { slicer: Slicer; retry: boolean }>()
 function fork() {
   run(async () => {
     if (/[/\\]/.test(name.value) || !name.value.trim().replace(/\.3mf$/i, ''))
       throw new ApiError(t('dialogInvalidName'), 'INVALID_PATH')
     suggestion.value = ''
     try {
+      // Keep "open" as the existing browser preference for Bambu Studio.
+      const choice = after.value
+      const slicer = choice === 'orca' ? 'orca' : 'bambu'
+      const action = choice === 'orca' ? 'open' : choice
       const result = await api<ForkResult>(endpoint(m) + '/fork', {
         source: f.path,
         target: target.value,
-        after: after.value,
+        after: action,
+        ...slicerOptions(slicer),
       })
-      remember('after', after.value)
+      remember('after', choice)
       if (result.after_status === 'open') opened(m)
-      created.value = result
+      created.value = { ...result, slicer, retry: action === 'open' && result.after_status === 'failed' }
       await refresh()
       if (!result.warnings?.length && result.after_status !== 'failed') {
         close()
-        notify(t('dialogCreated', { name: base(result.path) }))
+        notify(
+          t(result.after_status === 'open' ? 'dialogCreatedAndOpened' : 'dialogCreated', {
+            name: base(result.path),
+            slicer: slicers[slicer],
+          }),
+        )
       }
     } catch (e) {
       if (e instanceof ApiError && e.suggestion) suggestion.value = stem(e.suggestion)
@@ -302,10 +315,14 @@ function setField(changes: Partial<Model>) {
         <template v-if="created">
           <div class="inset"><CheckCircle2 /> {{ created.path }}</div>
           <p v-for="msg of created.warnings" :key="msg">{{ msg }}</p>
-          <footer>
+          <footer class="retry-actions">
             <button class="outline" @click="launch(m, 'reveal', created.path)">{{ t('revealFile') }}</button
-            ><button class="primary" @click="launch(m, 'open', created.path)">
-              {{ t('dialogOpenCopy') }}
+            ><button
+              class="primary"
+              data-testid="retry-open"
+              @click="launch(m, 'open', created.path, created.slicer)"
+            >
+              {{ t(created.retry ? 'dialogRetryOpen' : 'openIn', { slicer: slicers[created.slicer] }) }}
             </button>
           </footer>
         </template>
@@ -345,11 +362,17 @@ function setField(changes: Partial<Model>) {
             {{ t('dialogSuggestion', { name: suggestion + '.3mf' }) }}
           </button>
           <div class="path" id="fork-destination"><FolderOpen :size="15" />{{ target }}</div>
-          <fieldset>
+          <fieldset class="after-actions" :disabled="busy">
             <legend>{{ t('dialogAfter') }}</legend>
-            <label
-              ><input type="radio" name="after" value="open" v-model="after" />{{ t('openBambu') }}</label
-            >
+            <label v-for="(label, slicer) in slicers" :key="slicer" :data-testid="'after-' + slicer">
+              <input
+                type="radio"
+                name="after"
+                :value="slicer === 'bambu' ? 'open' : slicer"
+                v-model="after"
+              />
+              {{ t('openIn', { slicer: label }) }}
+            </label>
             <label
               ><input type="radio" name="after" value="reveal" v-model="after" />{{ t('revealFile') }}</label
             >
@@ -390,9 +413,15 @@ function setField(changes: Partial<Model>) {
           >
         </dl>
         <div class="actions">
-          <button v-if="f.group === 'working'" @click="launch(m, 'open', f.path)">
-            <ExternalLink />{{ t('openBambu') }}
-          </button>
+          <template v-if="f.group === 'working'">
+            <button
+              v-for="(label, slicer) in slicers"
+              :key="slicer"
+              @click="launch(m, 'open', f.path, slicer)"
+            >
+              <ExternalLink />{{ t('openIn', { slicer: label }) }}
+            </button>
+          </template>
           <button @click="launch(m, 'reveal', f.path)"><FolderOpen />{{ t('revealFile') }}</button>
           <button
             v-if="f.group === 'working'"

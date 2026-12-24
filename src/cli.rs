@@ -1,5 +1,6 @@
 use crate::{
-    AppError, ForkRequest, Library, Patch, Result, SearchInput, actions, import, mcp, scan, server,
+    AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, import, mcp, scan,
+    server,
 };
 use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 use serde::{Deserialize, Serialize};
@@ -122,12 +123,17 @@ enum FileCommand {
         /// Action to perform after a successful copy.
         #[arg(long, default_value = "none")]
         after: String,
+        /// Slicer to use with --after open.
+        #[arg(long, value_enum, default_value = "bambu")]
+        slicer: Slicer,
     },
-    /// Open the specified or preferred working file in Bambu Studio.
+    /// Open the specified or preferred working file in Bambu Studio or OrcaSlicer.
     Open {
         number: String,
         #[arg(long, default_value = "")]
         path: String,
+        #[arg(long, value_enum, default_value = "bambu")]
+        slicer: Slicer,
     },
     /// Show the specified file or the model folder in the file manager.
     Reveal {
@@ -142,6 +148,7 @@ enum FileCommand {
 struct Config {
     root: PathBuf,
     bambu_studio: Option<PathBuf>,
+    orca_slicer: Option<PathBuf>,
 }
 
 fn home() -> Result<PathBuf> {
@@ -161,15 +168,19 @@ fn home() -> Result<PathBuf> {
 fn config() -> Result<Config> {
     let path = home()?.join(".config/forge3d/config.yaml");
     match fs::read(&path) {
-        Ok(data) => serde_yaml::from_slice::<Option<Config>>(&data)
-            .map(Option::unwrap_or_default)
-            .map_err(|err| {
-                AppError::new(
-                    "INVALID_CONFIG",
-                    format!("Could not read configuration {}. {err}", path.display()),
-                    format!("无法读取配置文件 {}。{err}", path.display()),
-                )
-            }),
+        Ok(data) => {
+            // Windows PowerShell can prefix UTF-8 config files with a BOM.
+            let yaml = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
+            serde_yaml::from_slice::<Option<Config>>(yaml)
+                .map(Option::unwrap_or_default)
+                .map_err(|err| {
+                    AppError::new(
+                        "INVALID_CONFIG",
+                        format!("Could not read configuration {}. {err}", path.display()),
+                        format!("无法读取配置文件 {}。{err}", path.display()),
+                    )
+                })
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
         Err(err) => Err(err.into()),
     }
@@ -182,8 +193,13 @@ fn expand_home(path: PathBuf) -> Result<PathBuf> {
     }
 }
 
-pub(crate) fn bambu_studio_path() -> Result<Option<PathBuf>> {
-    config()?.bambu_studio.map(expand_home).transpose()
+pub(crate) fn slicer_path(slicer: Slicer) -> Result<Option<PathBuf>> {
+    let config = config()?;
+    let path = match slicer {
+        Slicer::Bambu => config.bambu_studio,
+        Slicer::Orca => config.orca_slicer,
+    };
+    path.map(expand_home).transpose()
 }
 
 fn resolve_root(override_root: Option<PathBuf>) -> Result<PathBuf> {
@@ -362,6 +378,7 @@ pub fn run() -> Result<()> {
                 source,
                 target,
                 after,
+                slicer,
             } => output(
                 &actions::fork(
                     &root,
@@ -370,15 +387,21 @@ pub fn run() -> Result<()> {
                         source,
                         target,
                         after,
+                        slicer,
                     },
                 )?,
                 json,
             ),
-            FileCommand::Open { number, path } => {
-                output(&crate::launch_result(&root, &number, &path, "open")?, json)
-            }
+            FileCommand::Open {
+                number,
+                path,
+                slicer,
+            } => output(
+                &crate::launch_result(&root, &number, &path, "open", slicer)?,
+                json,
+            ),
             FileCommand::Reveal { number, path } => output(
-                &crate::launch_result(&root, &number, &path, "reveal")?,
+                &crate::launch_result(&root, &number, &path, "reveal", Slicer::default())?,
                 json,
             ),
         },

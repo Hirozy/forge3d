@@ -6,6 +6,7 @@ export const dialogMessages = {
   dialogCopyCreated: ['Copy created', '副本已创建'],
   dialogImported: ['Imported {name}', '已导入 {name}'],
   dialogCreated: ['Created {name}', '已创建 {name}'],
+  dialogCreatedAndOpened: ['Created {name} and sent it to {slicer}', '已创建 {name}，并交给 {slicer} 打开'],
   dialogRebuilt: ['Index rebuilt', '索引已重建'],
   dialogInvalidName: ['Enter a valid file name.', '请输入有效的文件名。'],
   dialogIndexIntro: [
@@ -17,8 +18,8 @@ export const dialogMessages = {
   dialogKeepPreviewing: ['Keep previewing', '继续预览'],
   dialogIndexed: ['Index active', '索引已启用'],
   dialogRefreshInfo: [
-    'Forge3D checks local files every 3 seconds. Project details and previews update automatically when you save in Bambu Studio.',
-    '网页每 3 秒检查一次本地文件。Bambu Studio 保存后，工程信息和预览图会自动更新。',
+    'Forge3D checks local files every 3 seconds. Project details and previews update automatically when you save in Bambu Studio or OrcaSlicer.',
+    '网页每 3 秒检查一次本地文件。在 Bambu Studio 或 OrcaSlicer 中保存后，工程信息和预览图会自动更新。',
   ],
   dialogRebuild: ['Rebuild index', '重建索引'],
   dialogLocal: ['Running locally', '本机运行'],
@@ -46,7 +47,7 @@ export const dialogMessages = {
   dialogMissing: ['Missing · {name}', '缺失 · {name}'],
   dialogNotesHint: ['Assembly instructions or printing tips', '记录装配方式或打印注意事项'],
   dialogSave: ['Save changes', '保存修改'],
-  dialogOpenCopy: ['Open copy', '打开副本'],
+  dialogRetryOpen: ['Retry in {slicer}', '再次用 {slicer} 打开'],
   dialogSource: ['Source', '来源'],
   dialogFileName: ['New file name', '新文件名'],
   dialogSuggestion: ['Use suggested name {name}', '使用建议名称 {name}'],

@@ -895,6 +895,21 @@ kbd {
   gap: 7px;
   flex: none;
 }
+.slicer-actions {
+  display: contents;
+}
+@media (min-width: 681px) {
+  .working-file {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+  .working-file .desc {
+    flex-basis: 220px;
+  }
+  .working-file .file-actions {
+    margin-left: auto;
+  }
+}
 .file-actions .primary,
 .file-actions .outline {
   height: 34px;
@@ -1110,6 +1125,11 @@ form .suffix input:not([type='radio']) {
 fieldset {
   border: 0;
   min-width: 0;
+}
+.after-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 2px 12px;
 }
 legend {
   font-size: 13px;
@@ -1560,7 +1580,7 @@ dt {
   }
   .file-actions .primary,
   .file-actions .outline {
-    flex: 1;
+    flex: 1 0 auto;
   }
   .file-actions .icon {
     width: 36px;
@@ -1584,6 +1604,23 @@ dt {
   .stage > img,
   .stage video {
     height: 45dvh;
+  }
+}
+@media (max-width: 470px) {
+  .working-file .file-actions {
+    flex-wrap: wrap;
+  }
+  .slicer-actions {
+    display: flex;
+    flex-basis: 100%;
+    gap: inherit;
+  }
+  .slicer-actions .primary,
+  .slicer-actions .outline {
+    flex: 1;
+  }
+  .retry-actions button {
+    width: 100%;
   }
 }
 @media (max-width: 410px) {

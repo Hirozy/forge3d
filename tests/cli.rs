@@ -94,6 +94,16 @@ fn defaults_config_and_english_messages() {
         "INVALID_ARGUMENT",
     );
     failure(home, &["library", "import-org"], "INVALID_ARGUMENT");
+    failure(
+        home,
+        &["file", "reveal", "999", "--slicer", "orca"],
+        "INVALID_ARGUMENT",
+    );
+    failure(
+        home,
+        &["file", "open", "999", "--slicer", "unknown"],
+        "INVALID_ARGUMENT",
+    );
 
     fs::write(&config, "root: [\n").unwrap();
     let err = failure(home, &["model", "list"], "INVALID_CONFIG");
@@ -138,18 +148,30 @@ fn import_fork_and_patch_with_explicit_clears() {
     let info = call(&["model", "get", "001", "--json"]);
     let config = home.join(".config/forge3d/config.yaml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, "bambu_studio: ~/Missing/Studio\n").unwrap();
-    let err = failure(
-        home,
-        &["file", "open", "001", "--path", target],
-        "INVALID_CONFIG",
-    );
-    assert!(
-        err["message"]
-            .as_str()
-            .unwrap()
-            .contains(home.join("Missing").to_str().unwrap())
-    );
+    // Deliberately invalid overrides keep both launch paths away from the
+    // user's installed applications, including the default choice.
+    fs::write(
+        &config,
+        "\u{feff}bambu_studio: ~/MissingBambu/Studio\r\norca_slicer: ~/MissingOrca/OrcaSlicer\r\n",
+    )
+    .unwrap();
+    for (slicer, missing) in [
+        (None, "MissingBambu"),
+        (Some("bambu"), "MissingBambu"),
+        (Some("orca"), "MissingOrca"),
+    ] {
+        let mut args = vec!["file", "open", "001", "--path", target];
+        if let Some(slicer) = slicer {
+            args.extend(["--slicer", slicer]);
+        }
+        let err = failure(home, &args, "INVALID_CONFIG");
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap()
+                .contains(home.join(missing).to_str().unwrap())
+        );
+    }
     let update = [
         "model",
         "update",
@@ -204,6 +226,34 @@ fn import_fork_and_patch_with_explicit_clears() {
     assert_eq!(edited["name"], "别名");
     assert_eq!(edited["favorite"], false);
     assert_eq!(edited["tags"], json!([]));
+    let orca_target = "working/orca.3mf";
+    let created = call(&[
+        "file",
+        "fork",
+        "001",
+        "--source",
+        target,
+        "--target",
+        orca_target,
+        "--after",
+        "open",
+        "--slicer",
+        "orca",
+        "--json",
+    ]);
+    assert_eq!(created["created"], true);
+    assert_eq!(created["after_status"], "failed");
+    assert!(
+        created["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("MissingOrca"))
+    );
+    assert_eq!(
+        fs::read(home.join("Forge3D/001.测试").join(orca_target)).unwrap(),
+        bytes
+    );
     assert_eq!(fs::read(original).unwrap(), bytes);
     assert_eq!(
         fs::read(home.join("Forge3D/001.测试/originals/A + B.3mf")).unwrap(),

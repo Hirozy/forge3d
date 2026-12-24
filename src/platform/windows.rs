@@ -1,6 +1,6 @@
 //! Use explicit program paths and the native Explorer APIs. Neither model
 //! filenames nor registry strings are interpreted as commands.
-use crate::{AppError, Result, actions::Launch, cli::bambu_studio_path};
+use crate::{AppError, Result, Slicer, actions::Launch, cli::slicer_path};
 use std::{
     env, io,
     os::windows::{ffi::OsStrExt, process::CommandExt},
@@ -33,10 +33,42 @@ use windows_sys::{
     core::w,
 };
 
-const EXE: &str = "bambu-studio.exe";
-const APP_PATHS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\bambu-studio.exe";
-const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Bambu Studio";
-const UNINSTALL_ALT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\BambuStudio";
+fn executable(slicer: Slicer) -> &'static str {
+    match slicer {
+        Slicer::Bambu => "bambu-studio.exe",
+        Slicer::Orca => "orca-slicer.exe",
+    }
+}
+
+const ORCA_LEGACY: &str = r"SOFTWARE\SoftFever\OrcaSlicer";
+
+fn registry_keys(slicer: Slicer) -> &'static [(&'static str, &'static str)] {
+    const BAMBU: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Bambu Studio";
+    const BAMBU_ALT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\BambuStudio";
+    const ORCA: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OrcaSlicer";
+    match slicer {
+        Slicer::Bambu => &[
+            (
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\bambu-studio.exe",
+                "",
+            ),
+            (BAMBU, "InstallLocation"),
+            (BAMBU, "DisplayIcon"),
+            (BAMBU_ALT, "InstallLocation"),
+            (BAMBU_ALT, "DisplayIcon"),
+            (r"SOFTWARE\BambuStudio", "InstallDir"),
+            (r"SOFTWARE\Bambu Studio", "InstallDir"),
+        ],
+        // See OrcaSlicer's packaging/windows/orca-slicer.nsi. Older
+        // installers used the default value under SoftFever in the 32-bit view.
+        Slicer::Orca => &[
+            (ORCA, "InstallLocation"),
+            (ORCA, "DisplayIcon"),
+            (ORCA_LEGACY, ""),
+            (ORCA, "UninstallString"),
+        ],
+    }
+}
 
 fn registry_value(hive: HKEY, view: u32, key: &str, name: &str) -> Option<String> {
     let key: Vec<u16> = key.encode_utf16().chain([0]).collect();
@@ -63,7 +95,7 @@ fn registry_value(hive: HKEY, view: u32, key: &str, name: &str) -> Option<String
     String::from_utf16(value).ok()
 }
 
-fn registered_path(name: &str, raw: &str) -> Option<PathBuf> {
+fn registered_path(slicer: Slicer, key: &str, name: &str, raw: &str) -> Option<PathBuf> {
     let mut value = raw.trim();
     if name == "DisplayIcon"
         && let Some((path, index)) = value.rsplit_once(',')
@@ -78,26 +110,25 @@ fn registered_path(name: &str, raw: &str) -> Option<PathBuf> {
         return None;
     }
     let mut path = PathBuf::from(value);
-    if name == "InstallLocation" || name == "InstallDir" {
-        path.push(EXE);
+    let exe = executable(slicer);
+    if key == ORCA_LEGACY || matches!(name, "InstallLocation" | "InstallDir") {
+        path.push(exe);
+    } else if name == "UninstallString" {
+        // Only use the parent directory. Never run a registry command.
+        if !path.file_name()?.eq_ignore_ascii_case("uninstall.exe") {
+            return None;
+        }
+        path.set_file_name(exe);
     }
-    (path.is_absolute() && path.file_name()?.eq_ignore_ascii_case(EXE)).then_some(path)
+    (path.is_absolute() && path.file_name()?.eq_ignore_ascii_case(exe)).then_some(path)
 }
 
-fn from_registry() -> Option<PathBuf> {
+fn from_registry(slicer: Slicer) -> Option<PathBuf> {
     for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         for view in [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY] {
-            for (key, name) in [
-                (APP_PATHS, ""),
-                (UNINSTALL, "InstallLocation"),
-                (UNINSTALL, "DisplayIcon"),
-                (UNINSTALL_ALT, "InstallLocation"),
-                (UNINSTALL_ALT, "DisplayIcon"),
-                (r"SOFTWARE\BambuStudio", "InstallDir"),
-                (r"SOFTWARE\Bambu Studio", "InstallDir"),
-            ] {
+            for &(key, name) in registry_keys(slicer) {
                 if let Some(path) = registry_value(hive, view, key, name)
-                    .and_then(|raw| registered_path(name, &raw))
+                    .and_then(|raw| registered_path(slicer, key, name, &raw))
                     .filter(|p| p.is_file())
                 {
                     return Some(path);
@@ -108,19 +139,32 @@ fn from_registry() -> Option<PathBuf> {
     None
 }
 
-fn from_program_files() -> Option<PathBuf> {
-    ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+fn standard_paths(
+    slicer: Slicer,
+    variable: impl Fn(&str) -> Option<PathBuf>,
+) -> impl Iterator<Item = PathBuf> {
+    let per_user = match slicer {
+        Slicer::Orca => variable("LOCALAPPDATA").map(|p| p.join("Programs")),
+        Slicer::Bambu => None,
+    };
+    let system = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
         .into_iter()
-        .filter_map(env::var_os)
-        .map(|dir| PathBuf::from(dir).join("Bambu Studio").join(EXE))
-        .find(|path| path.is_absolute() && path.is_file())
+        .filter_map(variable);
+    per_user
+        .into_iter()
+        .chain(system)
+        .filter(|dir| dir.is_absolute())
+        .map(move |dir| dir.join(slicer.name()).join(executable(slicer)))
 }
 
 fn resolve(
+    slicer: Slicer,
     configured: Option<PathBuf>,
     registry: impl FnOnce() -> Option<PathBuf>,
     standard: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<PathBuf> {
+    let name = slicer.name();
+    let key = slicer.config_key();
     if let Some(path) = configured {
         if path.is_absolute()
             && path
@@ -133,19 +177,20 @@ fn resolve(
         return Err(AppError::new(
             "INVALID_CONFIG",
             format!(
-                "Set bambu_studio in config.yaml to the full path of Bambu Studio's .exe file. Could not use {}.",
+                "Set {key} in config.yaml to the full path of the {name} .exe file. Could not use {}.",
                 path.display()
             ),
             format!(
-                "请将 config.yaml 中的 bambu_studio 设为 Bambu Studio 的 .exe 完整路径。无法使用 {}",
+                "请将 config.yaml 中的 {key} 设为 {name} 的 .exe 完整路径。无法使用 {}",
                 path.display()
             ),
         ));
     }
+    let exe = executable(slicer);
     registry().or_else(standard).ok_or_else(|| AppError::new(
         "LAUNCH_FAILED",
-        "Could not find Bambu Studio. Install it or set bambu_studio in config.yaml to the full path of bambu-studio.exe.",
-        "找不到 Bambu Studio，请安装应用，或在 config.yaml 中将 bambu_studio 设为 bambu-studio.exe 的完整路径。",
+        format!("Could not find {name}. Install it or set {key} in config.yaml to the full path of {exe}."),
+        format!("找不到 {name}，请安装应用，或在 config.yaml 中将 {key} 设为 {exe} 的完整路径。"),
     ))
 }
 
@@ -217,13 +262,22 @@ fn reveal(path: &Path, file: bool) -> io::Result<()> {
 }
 
 pub(crate) fn launch(path: &Path, action: Launch) -> Result<()> {
-    if action == Launch::Open {
-        let exe = resolve(bambu_studio_path()?, from_registry, from_program_files)?;
+    if let Launch::Open(slicer) = action {
+        let exe = resolve(
+            slicer,
+            slicer_path(slicer)?,
+            || from_registry(slicer),
+            || {
+                standard_paths(slicer, |key| env::var_os(key).map(PathBuf::from))
+                    .find(|p| p.is_file())
+            },
+        )?;
+        let name = slicer.name();
         command(&exe, path).spawn().map_err(|e| {
             AppError::new(
                 "LAUNCH_FAILED",
-                format!("Could not start Bambu Studio at {}. {e}", exe.display()),
-                format!("无法启动位于 {} 的 Bambu Studio。{e}", exe.display()),
+                format!("Could not start {name} at {}. {e}", exe.display()),
+                format!("无法启动位于 {} 的 {name}。{e}", exe.display()),
             )
         })?;
         return Ok(());
@@ -243,52 +297,112 @@ mod tests {
 
     #[test]
     fn registry_accepts_paths_only() {
-        let exe = PathBuf::from(r"D:\Program Files\Bambu Studio\bambu-studio.exe");
-        for (key, value) in [
-            ("", r#""D:\Program Files\Bambu Studio\bambu-studio.exe""#),
-            ("InstallLocation", r"D:\Program Files\Bambu Studio"),
-            (
-                "DisplayIcon",
-                r#""D:\Program Files\Bambu Studio\bambu-studio.exe",0"#,
-            ),
+        for (slicer, app, file) in [
+            (Slicer::Bambu, "Bambu Studio", "bambu-studio.exe"),
+            (Slicer::Orca, "OrcaSlicer", "orca-slicer.exe"),
         ] {
-            assert_eq!(registered_path(key, value).unwrap(), exe);
+            let dir = format!(r"D:\Program Files\{app}");
+            let exe = PathBuf::from(&dir).join(file);
+            let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{app}");
+            assert!(registry_keys(slicer).contains(&(key.as_str(), "InstallLocation")));
+            for (name, value) in [
+                ("", format!(r#""{dir}\{file}""#)),
+                ("InstallLocation", dir.clone()),
+                ("DisplayIcon", format!(r#""{dir}\{file}",0"#)),
+            ] {
+                assert_eq!(registered_path(slicer, &key, name, &value).unwrap(), exe);
+            }
+            for value in [
+                file.to_owned(),
+                r"C:\installer.exe".into(),
+                format!(r#""{dir}\{file}" "%1""#),
+                format!(r"{dir}\{file} --parameter"),
+            ] {
+                assert!(registered_path(slicer, &key, "", &value).is_none());
+            }
         }
-        for value in [
-            r"bambu-studio.exe",
-            r"C:\installer.exe",
-            r#""D:\Bambu\bambu-studio.exe" "%1""#,
-            r"D:\Bambu\bambu-studio.exe --parameter",
-        ] {
-            assert!(registered_path("", value).is_none());
-        }
+        assert!(registered_path(Slicer::Orca, "", "DisplayIcon", r"C:\bambu-studio.exe").is_none());
+        assert!(registered_path(Slicer::Bambu, "", "DisplayIcon", r"C:\orca-slicer.exe").is_none());
+    }
+
+    #[test]
+    fn legacy_orca_registry_and_default_directories() {
+        let exe = PathBuf::from(r"D:\Portable Apps\Orca\orca-slicer.exe");
+        assert_eq!(
+            registered_path(Slicer::Orca, ORCA_LEGACY, "", r"D:\Portable Apps\Orca").unwrap(),
+            exe
+        );
+        assert_eq!(
+            registered_path(
+                Slicer::Orca,
+                "",
+                "UninstallString",
+                r#""D:\Portable Apps\Orca\Uninstall.exe""#
+            )
+            .unwrap(),
+            exe
+        );
+        assert!(
+            registered_path(
+                Slicer::Orca,
+                "",
+                "UninstallString",
+                r#""D:\Orca\uninstall.exe" /S"#
+            )
+            .is_none()
+        );
+        let var = |key: &str| match key {
+            "LOCALAPPDATA" => Some(PathBuf::from(r"C:\Local")),
+            "ProgramFiles" => Some(PathBuf::from(r"C:\Program Files")),
+            _ => None,
+        };
+        assert!(standard_paths(Slicer::Orca, var).eq([
+            PathBuf::from(r"C:\Local\Programs\OrcaSlicer\orca-slicer.exe"),
+            PathBuf::from(r"C:\Program Files\OrcaSlicer\orca-slicer.exe"),
+        ]));
+        assert!(standard_paths(Slicer::Bambu, var).eq([PathBuf::from(
+            r"C:\Program Files\Bambu Studio\bambu-studio.exe"
+        ),]));
     }
 
     #[test]
     fn executable_precedence_and_single_argument() {
         let tmp = tempfile::tempdir().unwrap();
-        let exe = tmp.path().join("Portable Bambu.EXE");
-        std::fs::write(&exe, b"").unwrap();
-        let never = || -> Option<PathBuf> { panic!("unexpected lookup") };
-        assert_eq!(resolve(Some(exe.clone()), never, never).unwrap(), exe);
-        assert_eq!(resolve(None, || Some(exe.clone()), never).unwrap(), exe);
-        assert_eq!(resolve(None, || None, || Some(exe.clone())).unwrap(), exe);
-        let missing = resolve(None, || None, || None).unwrap_err();
-        assert!(missing.message.contains("bambu_studio"));
-        assert!(missing.zh_message.contains("bambu_studio"));
-        for invalid in [
-            tmp.path().join("missing.exe"),
-            tmp.path().join("bad.cmd"),
-            PathBuf::from("relative.exe"),
-        ] {
+        for slicer in [Slicer::Bambu, Slicer::Orca] {
+            let exe = tmp.path().join(format!("Portable {}.EXE", slicer.name()));
+            std::fs::write(&exe, b"").unwrap();
+            let never = || -> Option<PathBuf> { panic!("unexpected lookup") };
             assert_eq!(
-                resolve(Some(invalid), never, never).unwrap_err().code,
-                "INVALID_CONFIG"
+                resolve(slicer, Some(exe.clone()), never, never).unwrap(),
+                exe
             );
+            assert_eq!(
+                resolve(slicer, None, || Some(exe.clone()), never).unwrap(),
+                exe
+            );
+            assert_eq!(
+                resolve(slicer, None, || None, || Some(exe.clone())).unwrap(),
+                exe
+            );
+            let missing = resolve(slicer, None, || None, || None).unwrap_err();
+            for text in [&missing.message, &missing.zh_message] {
+                assert!(text.contains(slicer.name()));
+                assert!(text.contains(slicer.config_key()));
+                assert!(text.contains(executable(slicer)));
+            }
+            for invalid in [
+                tmp.path().join("missing.exe"),
+                tmp.path().join("bad.cmd"),
+                PathBuf::from("relative.exe"),
+            ] {
+                let err = resolve(slicer, Some(invalid), never, never).unwrap_err();
+                assert_eq!(err.code, "INVALID_CONFIG");
+                assert!(err.message.contains(slicer.config_key()));
+            }
+            let project = tmp.path().join("暴风, 50% & %HOME% + PETG.3mf");
+            let cmd = command(&exe, &project);
+            assert_eq!(cmd.get_program(), exe.as_os_str());
+            assert!(cmd.get_args().eq([project.as_os_str()]));
         }
-        let project = tmp.path().join("暴风, 50% & %HOME% + PETG.3mf");
-        let cmd = command(&exe, &project);
-        assert_eq!(cmd.get_program(), exe.as_os_str());
-        assert!(cmd.get_args().eq([project.as_os_str()]));
     }
 }

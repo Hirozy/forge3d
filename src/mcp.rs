@@ -1,6 +1,7 @@
 //! Stdio MCP tools share the same filesystem operations as the CLI and Web UI.
 use crate::{
-    AppError, ForkRequest, Patch, SearchInput, actions, details, launch_result, scan, search,
+    AppError, ForkRequest, Patch, SearchInput, Slicer, actions, details, launch_result, scan,
+    search,
 };
 use rmcp::{
     ErrorData, ServerHandler, ServiceExt,
@@ -63,6 +64,9 @@ struct ForkArgs {
     target: String,
     #[serde(default = "no_action")]
     after: String,
+    /// Slicer to use when after is open. Defaults to bambu.
+    #[serde(default)]
+    slicer: Slicer,
 }
 
 fn no_action() -> String {
@@ -71,7 +75,18 @@ fn no_action() -> String {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct FileArgs {
+struct OpenArgs {
+    number: String,
+    #[serde(default)]
+    path: String,
+    /// Select bambu for Bambu Studio (default) or orca for OrcaSlicer.
+    #[serde(default)]
+    slicer: Slicer,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RevealArgs {
     number: String,
     #[serde(default)]
     path: String,
@@ -187,6 +202,7 @@ impl Tools {
                     source: a.source,
                     target: a.target,
                     after: a.after,
+                    slicer: a.slicer,
                 },
             )
         })
@@ -194,16 +210,16 @@ impl Tools {
     }
 
     #[tool(
-        description = "Open a working file in Bambu Studio. Omit path to open the preferred file only."
+        description = "Open a working file in Bambu Studio or OrcaSlicer. Omit path to open the preferred file only."
     )]
-    async fn open_file(&self, Parameters(a): Parameters<FileArgs>) -> ToolResult {
-        self.call(move |root| launch_result(root, &a.number, &a.path, "open"))
+    async fn open_file(&self, Parameters(a): Parameters<OpenArgs>) -> ToolResult {
+        self.call(move |root| launch_result(root, &a.number, &a.path, "open", a.slicer))
             .await
     }
 
     #[tool(description = "Show a file in the file manager. Omit path to open the model folder.")]
-    async fn reveal_file(&self, Parameters(a): Parameters<FileArgs>) -> ToolResult {
-        self.call(move |root| launch_result(root, &a.number, &a.path, "reveal"))
+    async fn reveal_file(&self, Parameters(a): Parameters<RevealArgs>) -> ToolResult {
+        self.call(move |root| launch_result(root, &a.number, &a.path, "reveal", Slicer::default()))
             .await
     }
 }
@@ -250,6 +266,25 @@ mod tests {
     use serde_json::Value;
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+
+    #[test]
+    fn slicer_defaults_to_bambu_and_is_only_for_open_or_fork() {
+        let default: OpenArgs = serde_json::from_value(json!({"number":"034"})).unwrap();
+        assert_eq!(default.slicer, Slicer::Bambu);
+        let args = json!({"number":"034","slicer":"orca"});
+        let open: OpenArgs = serde_json::from_value(args.clone()).unwrap();
+        assert_eq!(open.slicer, Slicer::Orca);
+        assert!(serde_json::from_value::<RevealArgs>(args).is_err());
+        assert!(
+            serde_json::from_value::<OpenArgs>(json!({"number":"034","slicer":"other"})).is_err()
+        );
+        let fork: ForkArgs = serde_json::from_value(json!({
+            "number":"034", "source":"sample.3mf", "target":"working/copy.3mf",
+            "after":"open", "slicer":"orca"
+        }))
+        .unwrap();
+        assert_eq!(fork.slicer, Slicer::Orca);
+    }
 
     async fn exchange(
         stream: &mut BufReader<DuplexStream>,
@@ -325,6 +360,14 @@ mod tests {
         let tools = exchange(&mut client, 1, "tools/list", json!({})).await;
         let list = tools["tools"].as_array().unwrap();
         assert_eq!(list.len(), 8);
+        for tool in list {
+            let name = tool["name"].as_str().unwrap();
+            assert_eq!(
+                tool["inputSchema"]["properties"]["slicer"].is_object(),
+                matches!(name, "open_file" | "fork_file"),
+                "{name}"
+            );
+        }
         assert!(
             list.iter()
                 .all(|tool| tool["description"].as_str().unwrap().is_ascii())
