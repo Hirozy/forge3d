@@ -260,7 +260,11 @@ impl ServerHandler for Tools {
             },
             capabilities: ServerCapabilities::builder().enable_tools().build(),
             instructions: Some(
-                "Use get_model for relative file paths and the current revision. Optional files[].notes describe changes to individual working files. Use set_file_notes to edit them and update_model for model-wide notes.".into(),
+                "Use get_model for relative file paths. Before editing a 3MF locally, use fork_file \
+                 and edit only the new working copy. After saving, call get_model again for the \
+                 current revision and files[].notes. Use set_file_notes to record verified changes \
+                 to that copy. Reserve update_model for model-wide notes."
+                    .into(),
             ),
         }
     }
@@ -290,6 +294,8 @@ pub async fn serve(root: PathBuf) -> crate::Result<()> {
 mod tests {
     use super::*;
     use serde_json::Value;
+    use std::fs;
+    use std::io::Cursor;
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
@@ -362,7 +368,7 @@ mod tests {
 
     #[tokio::test]
     async fn independent_stdio_round_trip() {
-        let (tmp, _) = crate::server::tests::fixture();
+        let (tmp, source) = crate::server::tests::fixture();
         let root = tmp.path().to_path_buf();
         let (input, output) = tokio::io::duplex(65536);
         let tools = Tools::new(root.clone());
@@ -379,12 +385,8 @@ mod tests {
         let answer = exchange(&mut client, 0, "initialize", initialize).await;
         assert_eq!(answer["serverInfo"]["name"], "forge3d");
         assert_eq!(answer["protocolVersion"], "2025-06-18");
-        assert!(
-            answer["instructions"]
-                .as_str()
-                .unwrap()
-                .contains("set_file_notes")
-        );
+        let instructions = answer["instructions"].as_str().unwrap();
+        assert!(instructions.contains("fork_file") && instructions.contains("set_file_notes"));
         client
             .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
             .await
@@ -419,6 +421,9 @@ mod tests {
         let preview = call(&mut client, "scan_library", json!({"dry_run":true}), false).await;
         assert_eq!(preview["indexed"], false);
         assert!(!root.join(".forge3d").exists());
+        let library = call(&mut client, "search_models", json!({"query":"034"}), false).await;
+        let library_root = Path::new(library["root"].as_str().unwrap());
+        assert_eq!(library_root, root);
         let args = json!({"number":"034","source":"A+B.3mf","target":"working/副本.3mf"});
         let created = call(&mut client, "fork_file", args.clone(), false).await;
         assert_eq!(created["created"], true);
@@ -431,9 +436,19 @@ mod tests {
             "number":"034", "revision":m["revision"], "tags":["hello"],
             "favorite":true, "notes":"Model notes"
         });
-        let updated = call(&mut client, "update_model", update.clone(), false).await;
-        let path = "working/副本.3mf";
-        let notes = "缩放至 80%\nAdded extra supports";
+        call(&mut client, "update_model", update.clone(), false).await;
+        // Simulate an agent saving the fork directly, outside MCP.
+        let dir = library_root.join(m["dir"].as_str().unwrap());
+        let path = created["path"].as_str().unwrap();
+        assert_eq!(path, "working/副本.3mf");
+        let copy = dir.join(path);
+        let mut zip = zip::ZipWriter::new_append(Cursor::new(fs::read(&copy).unwrap())).unwrap();
+        zip.set_comment("Edited locally");
+        let edited = zip.finish().unwrap().into_inner();
+        assert_ne!(edited, source);
+        fs::write(&copy, &edited).unwrap();
+        let updated = call(&mut client, "get_model", json!({"number":"034"}), false).await;
+        let notes = "添加归档注释\nEdited locally";
         let mut args =
             json!({"number":"034","revision":updated["revision"],"path":path,"notes":notes});
         let saved = call(&mut client, "set_file_notes", args.clone(), false).await;
@@ -448,6 +463,9 @@ mod tests {
             .unwrap();
         assert_eq!(file["notes"], notes);
         assert_eq!(file["forked_from"], "A+B.3mf");
+        assert_eq!(file["size"], edited.len());
+        assert_eq!(fs::read(&copy).unwrap(), edited);
+        assert_eq!(fs::read(dir.join("A+B.3mf")).unwrap(), source);
         args["notes"] = json!("");
         let stale = call(&mut client, "set_file_notes", args.clone(), true).await;
         assert_eq!(stale["code"], "METADATA_CONFLICT");

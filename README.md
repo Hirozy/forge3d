@@ -167,10 +167,12 @@ Start a new agent session in the displayed workspace and review any prompts to t
 
 | Workspace file | What Forge3D adds |
 | --- | --- |
-| `AGENTS.md` | English instructions for finding models, protecting originals, creating copies and recording changes |
+| `AGENTS.md` | English instructions for finding models, editing local working copies and recording changes |
 | `CLAUDE.md` | An `@AGENTS.md` import so both clients share the same instructions |
 | `.codex/config.toml` | The project-level `forge3d` MCP server for Codex |
 | `.mcp.json` | The project-level `forge3d` MCP server for Claude Code |
+
+An agent with local file access can inspect a 3MF directly. For edits, the guide tells it to create a new working copy with the MCP tool `fork_file`, edit only that copy with local scripts or modeling tools, and reopen it to verify the changes and slicer settings. The agent then calls `get_model` for the latest revision and `set_file_notes` to record the changes on that copy. The original and model-wide notes stay intact.
 
 Repeat setup to restore missing files. By default, matching files stay unchanged and Forge3D skips conflicting instructions or server settings.
 
