@@ -30,6 +30,22 @@ func asAppError(err error) *AppError {
 	return fail("IO_ERROR", "%v", err)
 }
 
+const defaultDir = "~/Forge3D"
+
+// Resolve the library and any relative command-line paths before changing
+// the service's working directory. A custom library works without a home
+// workspace, and starting a service never creates a directory implicitly.
+func enterServiceDir() error {
+	dir, err := resolveRoot(defaultDir)
+	if err != nil {
+		return err
+	}
+	if err := os.Chdir(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func resolveRoot(value string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil && (value == "" || strings.HasPrefix(value, "~/")) {
@@ -47,7 +63,7 @@ func resolveRoot(value string) (string, error) {
 		}
 		value = config.Root
 		if value == "" {
-			value = "~/3D_Objects"
+			value = defaultDir
 		}
 	}
 	if strings.HasPrefix(value, "~/") {

@@ -31,7 +31,8 @@ const usage = `Forge3D · 本地 3MF 模型库
   file open 编号 [--path 工作文件]       用 Bambu Studio 打开，省略时仅使用推荐文件
   file reveal 编号 [--path 相对路径]     在 Finder 定位，省略时打开模型目录
 
-编号保留前导零。revision 取自 model get。默认库路径为 ~/3D_Objects。
+编号保留前导零。revision 取自 model get。
+serve 和 mcp 的默认工作目录为 ` + defaultDir + `，模型库可通过 --root 或配置文件另行指定。
 `
 
 func run(args []string, out io.Writer) error {
@@ -136,6 +137,9 @@ func run(args []string, out io.Writer) error {
 	var result any
 	switch command {
 	case "serve", "mcp":
+		if err := enterServiceDir(); err != nil {
+			return err
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if command == "mcp" {

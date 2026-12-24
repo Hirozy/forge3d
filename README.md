@@ -15,7 +15,9 @@ make build
 
 构建后的 `forge3d` 已包含网页资源，无需单独启动前端。若要从任意目录运行，可将它复制到 `PATH` 中的目录，例如 `~/.local/bin/`，然后运行 `forge3d serve`。
 
-模型库目录必须存在。程序依次采用 `--root`、`~/.config/forge3d/config.yaml` 中的 `root` 和默认目录 `~/3D_Objects`。启动时不会改写配置或迁移文件。需要长期使用其他目录时，可在配置文件中设置 `root: ~/Models`。
+`forge3d serve` 和 `forge3d mcp` 默认以 `~/Forge3D` 为工作目录。如果该目录不存在，进程沿用启动时所在的目录。CLI 导入文件的相对路径始终以调用命令时的目录为准。
+
+模型库目录必须存在。程序依次采用 `--root`、`~/.config/forge3d/config.yaml` 中的 `root` 和默认目录 `~/Forge3D`。例如，模型存放在 `~/Forge3D/Models` 时，配置 `root: ~/Forge3D/Models` 即可。启动时不会改写配置或迁移文件。
 
 **首次打开未建索引的库时，网页仅预览。** 确认目录后再建立索引。此操作创建 `.forge3d/library.db`，不移动原件，也不批量生成 `model.yaml`。已有索引的库会自动刷新。
 
@@ -65,12 +67,12 @@ CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用�
 
 ## 接入 MCP 和 HTTP API
 
-Codex 可通过标准输入输出启动 MCP 服务。将示例中的两个路径换成可执行文件和模型库的绝对路径，再添加到本机 Codex 配置中。
+Codex 可通过标准输入输出启动 MCP 服务。将示例中的 `command` 换成可执行文件的绝对路径，再添加到本机 Codex 配置中。以下配置沿用本机的模型库设置。
 
 ```toml
 [mcp_servers.forge3d]
 command = "/Users/yourname/Projects/forge3d/forge3d"
-args = ["--root", "/Users/yourname/3D_Objects", "mcp"]
+args = ["mcp"]
 ```
 
 网页服务的 HTTP 接口以 `/api/v1` 为前缀。`POST` 和 `PATCH` 请求需要带上 `X-Forge3D: 1` 请求头，浏览器请求须同源。表中的 `{n}` 为模型编号。

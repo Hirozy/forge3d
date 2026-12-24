@@ -12,7 +12,7 @@ func TestCLIConfigAndMetadata(t *testing.T) {
 	root, _ := interfaceFixture(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	if got, err := resolveRoot(""); err != nil || got != filepath.Join(home, "3D_Objects") {
+	if got, err := resolveRoot(""); err != nil || got != filepath.Join(home, "Forge3D") {
 		t.Fatalf("default root %q %v", got, err)
 	}
 	config := filepath.Join(home, ".config", "forge3d")
@@ -58,5 +58,32 @@ func TestCLIConfigAndMetadata(t *testing.T) {
 	}
 	if err := json.Unmarshal(call("model", "update", "034", "--revision", m.Revision, "--favorite=false", "--tags", ""), &m); err != nil || m.Favorite || len(m.Tags) != 0 || m.Name != "别名" {
 		t.Fatal(m, err)
+	}
+}
+
+func TestServiceWorkingDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(home)
+	workspace := filepath.Join(home, "Forge3D")
+	config := filepath.Join(home, ".config", "forge3d")
+	actionOK(t, os.MkdirAll(config, 0700))
+	actionOK(t, os.WriteFile(filepath.Join(config, "config.yaml"), []byte("root: ~/Forge3D/Models\n"), 0600))
+	// A missing workspace must not be created by a read-only startup.
+	actionOK(t, enterServiceDir())
+	if _, err := os.Stat(workspace); !os.IsNotExist(err) {
+		t.Fatalf("unexpected workspace: %v", err)
+	}
+	models := filepath.Join(workspace, "Models")
+	actionOK(t, os.MkdirAll(models, 0700))
+	root, err := resolveRoot("")
+	actionOK(t, err)
+	actionOK(t, enterServiceDir())
+	cwd, err := os.Stat(".")
+	actionOK(t, err)
+	want, err := os.Stat(workspace)
+	actionOK(t, err)
+	if !os.SameFile(cwd, want) || root != models {
+		t.Fatalf("expected working directory %s and library %s, got library %s", workspace, models, root)
 	}
 }
