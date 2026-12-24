@@ -77,6 +77,22 @@ Click a project thumbnail to browse its plate previews. When a project includes 
 
 Forge3D sends only working copies to either slicer. The gallery's **Open preferred** shortcut uses Bambu Studio. File permissions stay unchanged, so you can still overwrite an original if you open it directly from Finder or File Explorer. **Fork copies only what you have saved to disk.** To keep the current version, fork it before overwriting the working copy. Forge3D has no automatic snapshots or rollback.
 
+## Attach a print video or other files
+
+Open a model and select **Add files** under **Attachments**. Choose or drop one or more files, then select **Upload**. Each file can be up to 4 GiB. Forge3D streams each upload to disk and saves it as one complete file in the model's `assets/` folder. The projects and `model.yaml` stay unchanged.
+
+Each video has its own play button. If a filename is already taken, enter a new name in the upload dialog and select **Retry**. This keeps the existing file and retries only the failed uploads.
+
+| File type | Supported extensions | What you can do |
+| --- | --- | --- |
+| Print videos | MP4, MOV, M4V, WebM | Play and seek if the browser supports the codec |
+| Photos | JPG, JPEG, PNG, GIF, WebP, BMP | Preview images up to 16 MiB and select a cover |
+| Other video and photo formats | AVI, MKV, HEIC, HEIF | Download or reveal the file |
+| Documents and archives | PDF, TXT, MD, ZIP | Download or reveal the file |
+| Design and print files | STL, STEP, STP, OBJ, DXF, IGES, IGS, PLY, F3D, SCAD, GCODE | Download or reveal the file |
+
+You can also download or reveal the original photo or video from the viewer. To add a new 3MF project, use **Import model**.
+
 ## Try the CLI with a temporary library
 
 In PowerShell, create the temporary directory with `$demo = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))` and skip the `mktemp` line. Use `.\forge3d.exe` in place of `./forge3d`.
@@ -111,6 +127,7 @@ Each model occupies a directory directly under the library root. Its name starts
 | `working/` and existing `X2D/` directories | Working copies |
 | Other subdirectories | Projects appear under Other projects |
 | Images and videos anywhere in the model directory, including `assets/` | Attachments |
+| `assets/` | Uploaded files and other supported attachments |
 | `model.yaml` | User metadata, the preferred file, and fork origins, saved as needed |
 
 Use forward slashes for paths inside a model, such as `working/Color test.3mf`, in YAML, the CLI, MCP, and HTTP on both platforms. Windows skips reparse points such as junctions and rejects reserved names and alternate data streams. The first Windows edit creates a hidden `.forge3d-write.lock` file at the library root. It can stay there after the program exits.
@@ -138,9 +155,11 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 | Open or reveal a file | `open_file`, `reveal_file` | `POST /models/{n}/open`, `POST /models/{n}/reveal` |
 | Rebuild the index | — | `POST /scan` with `{"rebuild":true}` |
 | Import local projects | — | `POST /models/import` with `multipart/form-data` fields `name`, `files`, and optional `url` |
+| Upload an attachment | — | `POST /models/{n}/assets` with one `multipart/form-data` field named `file` |
+| Download an attachment | — | `GET /models/{n}/download?path=assets/print.mp4` |
 | View images or videos | — | `GET /models/{n}/image`, `GET /models/{n}/video` |
 
-Build the index before using HTTP to import files, edit metadata, or fork a project. For media requests, set the `path` query parameter to a file path relative to the model directory. For images, also set `kind` to `cover`, `plate`, `picture` (designer photo), or `asset` (image attachment). Use the `plate` parameter for the plate number or the 1-based designer photo number.
+Build the index before using HTTP to import projects, upload attachments, edit metadata, or fork a project. For downloads and media requests, set the `path` query parameter to a file path relative to the model directory. For images, also set `kind` to `cover`, `plate`, `picture` (designer photo), or `asset` (image attachment). Use the `plate` parameter for the plate number or the 1-based designer photo number.
 
 To update metadata or change the preferred file, include the `revision` returned by the model details request. If you receive `METADATA_CONFLICT`, reload the details and merge your changes.
 

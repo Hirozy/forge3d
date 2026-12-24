@@ -25,6 +25,7 @@ import {
   library,
   projectCount,
   buildIndex,
+  coverCandidate,
   writable,
   base,
   stem,
@@ -48,6 +49,7 @@ import { t, locale } from './i18n'
 import { recall, remember } from './preferences'
 import Viewer from './Viewer.vue'
 import Preview from './Preview.vue'
+import AssetUpload from './AssetUpload.vue'
 
 const emit = defineEmits<{ visit: [model: Model] }>()
 const dialog = ref<HTMLDialogElement>()
@@ -58,6 +60,7 @@ const titles = computed(() => ({
   index: t('dialogIndexTitle'),
   settings: t('settings'),
   import: t('importModel'),
+  assets: t('addAttachments'),
   edit: t('dialogEditTitle'),
   fork: t('dialogForkTitle'),
   view: base(f?.path || ''),
@@ -271,6 +274,7 @@ function setField(changes: Partial<Model>) {
           </button>
         </footer>
       </form>
+      <AssetUpload v-else-if="panel === 'assets'" :model="m" />
       <form v-else-if="panel === 'edit'" @submit.prevent="save">
         <label>{{ t('dialogModelName') }}<input v-model="form.name" required autofocus /></label>
         <div class="pair">
@@ -293,11 +297,7 @@ function setField(changes: Partial<Model>) {
             <option v-if="m.cover && !m.files.some((f) => f.path === m.cover)" :value="m.cover">
               {{ t('dialogMissing', { name: m.cover }) }}
             </option>
-            <option
-              v-for="item in m.files.filter((f) => f.group !== 'video')"
-              :key="item.path"
-              :value="item.path"
-            >
+            <option v-for="item in m.files.filter(coverCandidate)" :key="item.path" :value="item.path">
               {{ item.path }}
             </option>
           </select></label

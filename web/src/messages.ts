@@ -104,6 +104,13 @@ export const messages = {
   forkHint: ['Fork an independent working copy', 'Fork 为独立工作副本'],
   fileOptions: ['File details and more actions', '文件信息与更多操作'],
   attachments: ['Attachments', '附件'],
+  addAssets: ['Add files', '添加附件'],
+  assetHint: [
+    'Add a print video, photo or reference file to this model.',
+    '可以在这里添加打印视频、照片或参考文件。',
+  ],
+  download: ['Download', '下载'],
+  downloadFile: ['Download {name}', '下载 {name}'],
   noPreview: ['No preview', '暂无预览'],
   // Status messages
   failed: ['Action failed', '操作失败'],

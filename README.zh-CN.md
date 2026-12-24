@@ -77,6 +77,22 @@ orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
 
 无论选择哪款切片软件，Forge3D 都只会用它打开工作副本。图库的「打开推荐」默认使用 Bambu Studio。Forge3D 不修改原件的系统权限。通过 Finder 或文件资源管理器自行打开原件后仍可覆盖它。**Fork 只复制已经保存到磁盘的内容。** 覆盖工作文件前若要保留旧版，请先创建副本。程序没有自动快照或回滚功能。
 
+## 添加打印视频等附件
+
+打开模型详情页，在「附件」区点击「添加附件」。选择或拖入一个或多个文件，点击「上传」。每个文件最大 4 GiB。Forge3D 在传输过程中分块写入磁盘，每个附件最终都保存为当前模型 `assets/` 目录下的一个完整文件。原有工程和 `model.yaml` 保持不变。
+
+每段可预览的视频都有独立的播放按钮。遇到重名时，在上传窗口输入新文件名，再点「重试」。已有文件不会被覆盖，上传成功的文件也不会重复提交。
+
+| 类型 | 支持的扩展名 | 可用操作 |
+| --- | --- | --- |
+| 打印视频 | MP4、MOV、M4V、WebM | 浏览器支持相应编码时，可播放和拖动进度条 |
+| 照片 | JPG、JPEG、PNG、GIF、WebP、BMP | 预览不超过 16 MiB 的图片，指定封面 |
+| 其他视频和照片 | AVI、MKV、HEIC、HEIF | 下载或在文件管理器中定位 |
+| 文档和压缩包 | PDF、TXT、MD、ZIP | 下载或在文件管理器中定位 |
+| 设计和打印文件 | STL、STEP、STP、OBJ、DXF、IGES、IGS、PLY、F3D、SCAD、GCODE | 下载或在文件管理器中定位 |
+
+在图片和视频预览窗口中也可以下载或定位原文件。需要添加新的 3MF 工程时，请使用「导入模型」。
+
 ## 用临时库试用命令行
 
 在 PowerShell 中，先用 `$demo = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))` 创建临时目录，跳过示例中的 `mktemp` 命令，并把 `./forge3d` 换成 `.\forge3d.exe`。
@@ -111,6 +127,7 @@ CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用�
 | `working/` 和已有的 `X2D/` | 工作文件 |
 | 其他子目录 | 工程归入「其他工程」 |
 | 模型目录及其子目录（包括 `assets/`）中的图片和视频 | 附件 |
+| `assets/` | 网页上传的文件和其他受支持的附件 |
 | `model.yaml` | 按需保存人工信息、推荐文件和 Fork 来源 |
 
 在两个系统上，YAML、CLI、MCP 和 HTTP 中的模型内路径都用正斜杠分隔，例如 `working/配色试验.3mf`。Windows 会跳过目录联接等重解析点，拒绝保留设备名和备用数据流。首次在 Windows 上编辑模型库时，程序会在库根目录创建隐藏文件 `.forge3d-write.lock`，用于协调多个进程的写入。退出后可保留该文件。
@@ -138,9 +155,11 @@ args = ["mcp"]
 | 打开、定位 | `open_file`、`reveal_file` | `POST /models/{n}/open`、`POST /models/{n}/reveal` |
 | 重建索引 | — | `POST /scan`，传 `{"rebuild":true}` |
 | 导入本机工程 | — | `POST /models/import`，使用 `multipart/form-data` 提交 `name`、`files` 和可选的 `url` |
+| 上传附件 | — | `POST /models/{n}/assets`，使用 `multipart/form-data` 的 `file` 字段，每次提交一个文件 |
+| 下载附件 | — | `GET /models/{n}/download?path=assets/print.mp4` |
 | 查看图片和视频 | — | `GET /models/{n}/image`、`GET /models/{n}/video` |
 
-通过 HTTP 导入文件、更新模型或创建副本前，须先建立索引。查看图片或视频时，查询参数 `path` 使用模型内的相对路径。图片还需指定 `kind`，可选 `cover`（封面）、`plate`（打印盘）、`picture`（作者展示图）或 `asset`（图片附件）。用 `plate` 参数指定盘号或从 1 开始的展示图序号。
+通过 HTTP 导入工程、上传附件、更新模型或创建副本前，须先建立索引。下载附件、查看图片或视频时，查询参数 `path` 使用模型内的相对路径。图片还需指定 `kind`，可选 `cover`（封面）、`plate`（打印盘）、`picture`（作者展示图）或 `asset`（图片附件）。用 `plate` 参数指定盘号或从 1 开始的展示图序号。
 
 更新模型信息或推荐文件时，传回详情中的 `revision`。遇到 `METADATA_CONFLICT` 时，重新读取详情并合并修改。
 

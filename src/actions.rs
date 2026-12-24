@@ -318,7 +318,7 @@ fn launch_with(
     open(&full, Launch::Open(slicer))
 }
 
-fn ensure_writable(m: &Model) -> Result<()> {
+pub(crate) fn ensure_writable(m: &Model) -> Result<()> {
     if m.read_only {
         return Err(AppError::new(
             "METADATA_CONFLICT",
@@ -662,6 +662,62 @@ pub(crate) mod tests {
                 (Launch::RevealFolder, dir)
             ]
         );
+    }
+
+    #[test]
+    fn attachments_can_be_revealed_but_cannot_be_used_as_projects_or_covers() {
+        let (tmp, dir) = fixture();
+        let root = tmp.path();
+        let path = "assets/装配图.step";
+        fs::create_dir(dir.join("assets")).unwrap();
+        fs::write(dir.join(path), b"design").unwrap();
+        launch_with(
+            root,
+            "034",
+            path,
+            "reveal",
+            Slicer::Bambu,
+            |target, action| {
+                assert_eq!(action, Launch::RevealFile);
+                assert_eq!(target, dir.join(path));
+                Ok(())
+            },
+        )
+        .unwrap();
+        for slicer in [Slicer::Bambu, Slicer::Orca] {
+            assert_eq!(
+                launch_with(root, "034", path, "open", slicer, deny_open)
+                    .unwrap_err()
+                    .code,
+                "INVALID_PATH"
+            );
+        }
+        for req in [
+            ForkRequest {
+                source: path.into(),
+                ..request("working/copied.3mf")
+            },
+            request(path),
+            request("assets/copied.3mf"),
+        ] {
+            assert_eq!(
+                fork_with(root, "034", req, deny_open).unwrap_err().code,
+                "INVALID_PATH"
+            );
+        }
+        let revision = details(root, "034").unwrap().revision;
+        for (cover, preferred) in [(Some(path.into()), None), (None, Some(path.into()))] {
+            let patch = Patch {
+                revision: revision.clone(),
+                cover,
+                preferred,
+                ..Default::default()
+            };
+            assert_eq!(update(root, "034", patch).unwrap_err().code, "INVALID_PATH");
+        }
+        assert_eq!(fs::read(dir.join(path)).unwrap(), b"design");
+        assert!(!dir.join("model.yaml").exists());
+        assert!(!dir.join("working").exists());
     }
 
     #[test]

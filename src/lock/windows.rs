@@ -6,8 +6,10 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, MoveFileExW, ReOpenFile,
+    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FileBasicInfo, MOVEFILE_REPLACE_EXISTING, MoveFileExW, ReOpenFile,
+    SetFileInformationByHandle,
 };
 
 /// LockFileEx only works on files. All writers open the same non-truncated
@@ -69,6 +71,46 @@ pub(super) fn create_temp(dir: &Directory, name: &str) -> io::Result<File> {
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(dir.path().join(name))
+}
+
+pub(super) fn create_upload(dir: &Directory, name: &str) -> io::Result<File> {
+    // Allow the guard to request deletion before Tokio closes its handle.
+    File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .attributes(FILE_ATTRIBUTE_HIDDEN)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir.path().join(name))
+}
+
+pub(super) fn matches_temp(dir: &Directory, name: &str, id: (u64, u64)) -> io::Result<bool> {
+    let file = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir.path().join(name))?;
+    Ok(file_info(&file)?.id == id)
+}
+
+pub(super) fn unhide(file: &File) -> io::Result<()> {
+    let info = FILE_BASIC_INFO {
+        FileAttributes: FILE_ATTRIBUTE_NORMAL,
+        ..Default::default()
+    };
+    // SAFETY: the owned handle remains open and the input structure is
+    // valid for the call. Zero time fields preserve the file's timestamps.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            std::ptr::from_ref(&info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub(super) fn remove_temp(dir: &Directory, name: &str) {

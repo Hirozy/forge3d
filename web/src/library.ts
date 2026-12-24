@@ -2,7 +2,7 @@ import { computed, ref, shallowRef } from 'vue'
 import { locale, t } from './i18n'
 import { recall, remember } from './preferences'
 
-export type Group = 'original' | 'working' | 'other' | 'image' | 'video'
+export type Group = 'original' | 'working' | 'other' | 'image' | 'video' | 'asset'
 export interface Entry {
   path: string
   group: Group
@@ -41,14 +41,19 @@ interface Library {
   warnings?: string[]
 }
 
-export const project = (file: Entry) => !['image', 'video'].includes(file.group)
+export const project = (file: Entry) => ['original', 'working', 'other'].includes(file.group)
+export const coverCandidate = (file: Entry) => file.group === 'image' || project(file)
 export const base = (path: string) => path.split('/').pop()!
 export const stem = (name: string) => base(name).replace(/\.3mf$/i, '')
 export const count = (m: Model, group: Group) => m.files.filter((f) => f.group === group).length
 export const latest = (m: Model) => Math.max(0, ...m.files.filter(project).map((f) => Date.parse(f.modified)))
 export const endpoint = (m: Model) => '/models/' + encodeURIComponent(m.number)
-export const size = (bytes: number) =>
-  bytes >= 1048576 ? (bytes / 1048576).toFixed(2) + ' MB' : Math.ceil(bytes / 1024) + ' KB'
+export const download = (m: Model, f: Entry) =>
+  '/api/v1' + endpoint(m) + '/download?' + new URLSearchParams({ path: f.path })
+export function size(bytes: number) {
+  if (bytes >= 2 ** 30) return (bytes / 2 ** 30).toFixed(2) + ' GiB'
+  return bytes >= 1048576 ? (bytes / 1048576).toFixed(2) + ' MB' : Math.ceil(bytes / 1024) + ' KB'
+}
 const formatter = computed(
   () =>
     new Intl.DateTimeFormat(locale.value, {
@@ -70,14 +75,14 @@ export function source(url: string) {
 }
 export function cover(m: Model) {
   return (
-    m.files.find((f) => f.path === m.cover && f.group !== 'video') ??
+    m.files.find((f) => f.path === m.cover && coverCandidate(f)) ??
     m.files.find((f) => f.group === 'original' && f.has_cover) ??
-    m.files.find((f) => f.has_cover) ??
-    m.files.find((f) => f.plates?.length)
+    m.files.find((f) => project(f) && f.has_cover) ??
+    m.files.find((f) => project(f) && f.plates?.length)
   )
 }
 export function media(m: Model, f?: Entry, kind = 'cover', n = 0) {
-  if (!f) return ''
+  if (!f || f.group === 'asset') return ''
   const type = f.group === 'video' ? 'video' : 'image'
   if (f.group === 'image') kind = 'asset'
   const args = new URLSearchParams({ path: f.path, kind, plate: String(n), v: f.modified })
@@ -93,20 +98,50 @@ export class ApiError extends Error {
     super(message)
   }
 }
+const apiHeaders = () => ({ 'X-Forge3D': '1', 'Accept-Language': locale.value })
+const responseError = (result?: { message?: string; code?: string; suggestion?: string }) =>
+  new ApiError(result?.message || t('failed'), result?.code || 'IO_ERROR', result?.suggestion)
+
 export async function api<T>(path: string, data?: object, method = data ? 'POST' : 'GET'): Promise<T> {
   const form = data instanceof FormData
   const resp = await fetch('/api/v1' + path, {
     method,
     headers: {
-      'X-Forge3D': '1',
-      'Accept-Language': locale.value,
+      ...apiHeaders(),
       ...(!data || form ? {} : { 'Content-Type': 'application/json' }),
     },
     body: form ? data : JSON.stringify(data),
   })
   const result = await resp.json()
-  if (!resp.ok) throw new ApiError(result.message || t('failed'), result.code, result.suggestion)
+  if (!resp.ok) throw responseError(result)
   return result as T
+}
+
+// XMLHttpRequest exposes upload progress for large files without buffering
+// the file in JS. A completed transfer still needs the server's confirmation.
+export function uploadAsset(
+  m: Model,
+  file: File,
+  name: string,
+  progress: (percent: number) => void,
+): Promise<Model> {
+  return new Promise((resolve, reject) => {
+    const req = new XMLHttpRequest()
+    req.open('POST', '/api/v1' + endpoint(m) + '/assets')
+    req.responseType = 'json'
+    for (const [key, value] of Object.entries(apiHeaders())) req.setRequestHeader(key, value)
+    req.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total) progress(Math.floor((event.loaded / event.total) * 100))
+    }
+    req.onload = () => {
+      if (req.status >= 200 && req.status < 300 && req.response) resolve(req.response)
+      else reject(responseError(req.response))
+    }
+    req.onerror = req.onabort = req.ontimeout = () => reject(new ApiError(t('interrupted'), 'IO_ERROR'))
+    const data = new FormData()
+    data.append('file', file, name)
+    req.send(data)
+  })
 }
 
 export const library = shallowRef<Library>({ root: '', indexed: false, models: [] })
@@ -166,7 +201,17 @@ export async function run(work: () => Promise<void>) {
   }
 }
 
-export type Panel = 'index' | 'settings' | 'edit' | 'import' | 'fork' | 'created' | 'view' | 'info' | ''
+export type Panel =
+  | 'index'
+  | 'settings'
+  | 'edit'
+  | 'import'
+  | 'assets'
+  | 'fork'
+  | 'created'
+  | 'view'
+  | 'info'
+  | ''
 export const panel = ref<Panel>('')
 export const subject = shallowRef<Model>()
 export const file = shallowRef<Entry>()

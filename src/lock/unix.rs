@@ -25,6 +25,11 @@ pub(super) fn create_temp(dir: &Directory, name: &str) -> io::Result<File> {
     .into())
 }
 
+pub(super) fn matches_temp(dir: &Directory, name: &str, id: (u64, u64)) -> io::Result<bool> {
+    let st = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok((st.st_dev as u64, st.st_ino) == id)
+}
+
 pub(super) fn remove_temp(dir: &Directory, name: &str) {
     let _ = fs::unlinkat(dir, name, AtFlags::empty());
 }

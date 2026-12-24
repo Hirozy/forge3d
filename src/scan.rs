@@ -1,5 +1,5 @@
 use crate::metadata::{self, scalar};
-use crate::platform::fs::{Directory, Kind, Stat, list, stat};
+use crate::platform::fs::{Directory, Kind, Stat, list, stat, valid_component};
 use crate::{AppError, FileEntry, Library, Model, Result, image, index};
 use chrono::{DateTime, Local, SecondsFormat, TimeZone};
 use serde_yaml::{Mapping, Value};
@@ -34,6 +34,14 @@ pub fn file_group(path: &str) -> &'static str {
         },
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" => "image",
         "mp4" | "mov" | "m4v" | "webm" => "video",
+        "avi" | "mkv" | "heic" | "heif" | "pdf" | "txt" | "md" | "zip" | "stl" | "step" | "stp"
+        | "obj" | "dxf" | "iges" | "igs" | "ply" | "f3d" | "scad" | "gcode"
+            if path.split_once('/').is_some_and(|(dir, rest)| {
+                dir.eq_ignore_ascii_case("assets") && rest.split('/').all(valid_component)
+            }) =>
+        {
+            "asset"
+        }
         _ => "",
     }
 }
@@ -373,11 +381,15 @@ fn scan_library(root: &Path, persist: bool, rebuild: bool) -> Result<Library> {
 
 #[cfg(test)]
 mod tests {
-    use super::{rebuild, scan};
+    use super::{file_group, rebuild, scan};
     use crate::platform::fs::file_info;
-    use crate::{SearchInput, image::image, index};
+    use crate::{
+        SearchInput,
+        image::{image, open_asset},
+        index,
+    };
     use std::fs;
-    use std::io::{Cursor, Write};
+    use std::io::{Cursor, Read, Write};
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
     #[cfg(windows)]
@@ -536,6 +548,80 @@ mod tests {
     }
 
     #[test]
+    fn documents_and_designs_are_downloadable_only_under_assets() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        for ext in [
+            "avi", "mkv", "heic", "heif", "pdf", "txt", "md", "zip", "stl", "step", "stp", "obj",
+            "dxf", "iges", "igs", "ply", "f3d", "scad", "gcode",
+        ] {
+            assert_eq!(file_group(&format!("assets/part.{ext}")), "asset");
+            assert_eq!(
+                file_group(&format!("ASSETS/sub/part.{}", ext.to_uppercase())),
+                "asset"
+            );
+            assert_eq!(file_group(&format!("part.{ext}")), "");
+            assert_eq!(file_group(&format!("working/assets/part.{ext}")), "");
+        }
+        for path in [
+            "assets/../secret.txt",
+            "assets/.hidden.md",
+            "asset/part.stl",
+            "assets/part.stl.exe",
+            "assets/model.yaml",
+            "assets/index.html",
+        ] {
+            assert_eq!(file_group(path), "", "{path}");
+        }
+        assert_eq!(file_group("assets/print.mp4"), "video");
+        assert_eq!(file_group("assets/poster.jpg"), "image");
+        assert_eq!(file_group("assets/project.3mf"), "other");
+
+        // Even a ZIP containing real 3MF metadata and thumbnails stays opaque.
+        let bytes = project(&[1]);
+        let path = "assets/参考/工程 + 50%.ZIP";
+        put(root, &format!("003.M/{path}"), &bytes);
+        put(root, "003.M/notes.txt", "outside assets");
+        put(root, "003.M/assets/ignored.html", "ignored");
+        put(
+            root,
+            "003.M/model.yaml",
+            format!(
+                "cover: {path}\npreferred: {path}\nfiles:\n  - path: {path}\n    forked_from: original.3mf\n"
+            ),
+        );
+        let lib = scan(root, true).unwrap();
+        let m = lib.find("003").unwrap();
+        assert_eq!(m.files.len(), 1);
+        let f = m.find(path).unwrap();
+        assert_eq!(f.group, "asset");
+        assert_eq!(f.size, bytes.len() as u64);
+        assert!(!f.project() && !f.has_cover && f.plates.is_empty() && f.pictures == 0);
+        assert!(m.author.is_empty() && f.title.is_empty() && f.forked_from.is_empty());
+        assert!(m.warnings.iter().any(|w| w.contains("Missing cover")));
+        assert!(m.warnings.iter().any(|w| w.contains("Missing preferred")));
+        assert!(index::cached_projects(root).unwrap().is_empty());
+        for kind in ["asset", "cover", "plate", "picture"] {
+            assert_eq!(image(root, m, f, kind, 1).unwrap_err().code, "INVALID_PATH");
+        }
+        let mut data = Vec::new();
+        open_asset(root, m, f)
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        assert_eq!(data, bytes);
+        put(root, "003.M/assets/unlisted.txt", "not in snapshot");
+        let mut forged = f.clone();
+        forged.path = "assets/unlisted.txt".into();
+        assert_eq!(open_asset(root, m, &forged).unwrap_err().code, "NOT_FOUND");
+        forged.path = "notes.txt".into();
+        assert_eq!(
+            open_asset(root, m, &forged).unwrap_err().code,
+            "INVALID_PATH"
+        );
+    }
+
+    #[test]
     fn metadata_precedence_rebuild_and_warnings() {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
@@ -658,20 +744,26 @@ files:
             put(root, &format!("{name}/model.yaml"), "id: same\n")
         }
         put(root, "003.安全/assets/cover.png", b"\x89PNG\r\n\x1a\ncover");
+        put(root, "003.安全/assets/manual.pdf", b"inside");
         let lib = scan(root, false).unwrap();
         assert_eq!(lib.find("001").unwrap_err().code, "AMBIGUOUS");
         assert!(lib.models[..3].iter().all(|m| m.read_only));
         let m = lib.find("003").unwrap();
-        assert!(image(root, m, &m.files[0], "asset", 0).is_ok());
+        let cover = m.find("assets/cover.png").unwrap();
+        let manual = m.find("assets/manual.pdf").unwrap();
+        assert!(image(root, m, cover, "asset", 0).is_ok());
+        assert!(open_asset(root, m, manual).is_ok());
         let assets = root.join("003.安全/assets");
         fs::rename(&assets, root.join("003.安全/renamed")).unwrap();
         put(outside.path(), "cover.png", b"\x89PNG\r\n\x1a\nescaped");
+        put(outside.path(), "manual.pdf", b"outside");
         let link = symlink(outside.path(), &assets);
         if cfg!(windows) && link.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
             return;
         }
         link.unwrap();
-        assert!(image(root, m, &m.files[0], "asset", 0).is_err());
+        assert!(image(root, m, cover, "asset", 0).is_err());
+        assert!(open_asset(root, m, manual).is_err());
         symlink(outside.path(), root.join(".forge3d")).unwrap();
         assert_eq!(scan(root, true).unwrap_err().code, "INVALID_PATH");
         assert!(!outside.path().join("library.db").exists());

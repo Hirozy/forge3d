@@ -921,6 +921,53 @@ kbd {
 .file-actions .icon {
   width: 29px;
 }
+.add-assets {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+  gap: 5px;
+}
+.asset-list .asset-row {
+  padding: 12px 16px;
+}
+.attachments + .asset-list {
+  margin-top: 14px;
+}
+.asset-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.asset-row + .asset-row {
+  border-top: 1px solid #eaecf0;
+}
+.asset-row strong {
+  font-weight: 550;
+}
+.asset-download,
+.media-actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.asset-download {
+  color: var(--soft);
+  height: 34px;
+  min-width: 34px;
+  font-size: 13px;
+}
+.asset-download:hover {
+  color: var(--accent);
+}
+.media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.media-actions > * {
+  flex: 1 0 auto;
+}
 .attachments {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
@@ -1190,6 +1237,43 @@ label.dropzone {
   font-size: 13px;
   max-height: 130px;
   overflow: auto;
+}
+.asset-queue {
+  max-height: min(25dvh, 220px);
+  overflow-y: auto;
+}
+.asset-queue .asset-row {
+  padding: 5px 0;
+  font-size: 13px;
+}
+.asset-error {
+  margin-top: 2px;
+  color: #ac3c17;
+}
+.asset-queue .suffix {
+  margin-top: 6px;
+  gap: 0;
+}
+.asset-progress,
+.asset-success {
+  font-size: 13px;
+}
+.asset-progress progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.asset-success {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #24724f;
+}
+.asset-formats {
+  margin-top: 4px;
+}
+.asset-formats summary {
+  cursor: pointer;
+  color: var(--text);
 }
 dl {
   display: grid;
@@ -1607,6 +1691,13 @@ dt {
   }
 }
 @media (max-width: 470px) {
+  .asset-list .asset-row {
+    gap: 6px;
+    padding: 12px;
+  }
+  .asset-download span {
+    display: none;
+  }
   .working-file .file-actions {
     flex-wrap: wrap;
   }

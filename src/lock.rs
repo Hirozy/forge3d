@@ -60,26 +60,31 @@ pub fn work_dir(model: &Directory, sub: &str) -> Result<Directory> {
     }
     let mut parent = model.try_clone()?;
     for part in sub.split('/') {
-        let child = match child_dir(&parent, part) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if let Err(e) = os::create_dir(&parent, part)
-                    && e.kind() != io::ErrorKind::AlreadyExists
-                {
-                    return Err(e.into());
-                }
-                child_dir(&parent, part)
-            }
-            result => result,
-        };
-        parent = child.map_err(|_| {
-            AppError::new(
-                "INVALID_PATH",
-                format!("The folder is unavailable or is a symbolic link. {sub}"),
-                format!("目录不可用或为符号链接 {sub}"),
-            )
-        })?;
+        parent = ensure_folder(&parent, part)?;
     }
     Ok(parent)
+}
+
+/// Create one checked child if needed, then open it without following links.
+pub fn ensure_folder(parent: &Directory, name: &str) -> Result<Directory> {
+    let child = match child_dir(parent, name) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Err(e) = os::create_dir(parent, name)
+                && e.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(e.into());
+            }
+            child_dir(parent, name)
+        }
+        result => result,
+    };
+    child.map_err(|_| {
+        AppError::new(
+            "INVALID_PATH",
+            format!("The folder is unavailable or is a symbolic link. {name}"),
+            format!("目录不可用或为符号链接 {name}"),
+        )
+    })
 }
 
 pub fn exists(dir: &Directory, name: &str) -> io::Result<bool> {
@@ -110,6 +115,58 @@ pub fn publish_new(dir: &Directory, stage: &str, name: &str) -> Result<()> {
             format!("文件或目录已存在 {name}"),
         )),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// Retain a handle to the original inode while the caller streams through a
+/// duplicate. Cancellation can then clean up even with a write in flight.
+pub struct PendingFile {
+    pub dir: Directory,
+    temp: String,
+    file: File,
+}
+
+impl PendingFile {
+    pub fn create(dir: Directory) -> io::Result<(Self, File)> {
+        let temp = format!(".forge3d-{}.tmp", Uuid::new_v4());
+        #[cfg(unix)]
+        let file = os::create_temp(&dir, &temp)?;
+        #[cfg(windows)]
+        let file = os::create_upload(&dir, &temp)?;
+        let pending = Self { dir, temp, file };
+        let writer = pending.file.try_clone()?;
+        Ok((pending, writer))
+    }
+
+    pub fn size(&self) -> io::Result<u64> {
+        Ok(self.file.metadata()?.len())
+    }
+
+    pub fn publish(mut self, name: &str) -> Result<()> {
+        let info = file_info(&self.file)?;
+        if info.links != 1 || !os::matches_temp(&self.dir, &self.temp, info.id)? {
+            return Err(AppError::new(
+                "INVALID_FILE",
+                "The temporary upload changed. Upload the file again.",
+                "上传期间临时文件发生了变化，请重新上传",
+            ));
+        }
+        #[cfg(windows)]
+        os::unhide(&self.file)?;
+        publish_new(&self.dir, &self.temp, name)?;
+        self.temp.clear();
+        Ok(())
+    }
+}
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        if !self.temp.is_empty()
+            && let Ok(info) = file_info(&self.file)
+            && os::matches_temp(&self.dir, &self.temp, info.id).unwrap_or(false)
+        {
+            os::remove_temp(&self.dir, &self.temp);
+        }
     }
 }
 

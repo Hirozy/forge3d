@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
-import { ChevronLeft, ChevronRight, FolderOpen } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, Download, FolderOpen } from 'lucide-vue-next'
 import Preview from './Preview.vue'
 import { t } from './i18n'
-import { album, media, base, launch, project, type Model, type Entry } from './library'
+import { album, media, download, base, launch, project, type Model, type Entry } from './library'
 const props = defineProps<{ m: Model; f: Entry }>()
 const shots = computed(() => {
   const f = props.f
@@ -69,8 +69,13 @@ onUnmounted(() => window.removeEventListener('keydown', key))
       <strong>{{ shots[index].label }}</strong
       ><span class="dim">{{ index + 1 }} / {{ shots.length }}</span>
     </div>
-    <button v-else class="outline" @click="launch(m, 'reveal', f.path)">
-      <FolderOpen :size="16" />{{ t('revealFile') }}
-    </button>
+    <div v-else class="media-actions">
+      <a class="outline" :href="download(m, f)" :download="base(f.path)">
+        <Download :size="16" />{{ t('download') }}
+      </a>
+      <button class="outline" @click="launch(m, 'reveal', f.path)">
+        <FolderOpen :size="16" />{{ t('revealFile') }}
+      </button>
+    </div>
   </div>
 </template>

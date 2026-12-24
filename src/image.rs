@@ -195,11 +195,11 @@ fn open_model_file(root: &Path, m: &Model, f: &FileEntry) -> Result<File> {
 }
 
 pub fn open_asset(root: &Path, m: &Model, f: &FileEntry) -> Result<File> {
-    if !matches!(f.group.as_str(), "image" | "video") {
+    if !matches!(f.group.as_str(), "image" | "video" | "asset") {
         return Err(AppError::new(
             "INVALID_PATH",
-            "Choose an image or video attachment.",
-            "请选择图片或视频附件",
+            "Choose an attachment.",
+            "请选择附件",
         ));
     }
     open_model_file(root, m, f)

@@ -18,9 +18,13 @@ import {
   Link2,
   CircleAlert,
   Maximize2,
+  Plus,
+  FileText,
+  Download,
 } from 'lucide-vue-next'
 import {
   media,
+  download,
   cover,
   favorite,
   launch,
@@ -52,9 +56,9 @@ const groups = computed(() => {
     { label: t('other'), key: 'other', rows: files.filter((f) => f.group === 'other') },
   ].filter((g) => g.rows.length || g.key === 'working')
 })
-const attachments = computed(() =>
-  props.model.files.filter((f) => f.group === 'image' || f.group === 'video'),
-)
+const previews = computed(() => props.model.files.filter((f) => f.group === 'image' || f.group === 'video'))
+const assets = computed(() => props.model.files.filter((f) => f.group === 'asset'))
+const attachmentCount = computed(() => previews.value.length + assets.value.length)
 function inspect(f: Entry) {
   show(f.plates?.length || f.has_cover ? 'view' : 'info', props.model, f)
 }
@@ -213,18 +217,55 @@ function inspect(f: Entry) {
             </div>
           </div>
         </section>
-        <section v-if="attachments.length" class="group">
+        <section class="group">
           <div class="group-title">
             <h2>{{ t('attachments') }}</h2>
-            <span>{{ attachments.length }}</span>
+            <span>{{ attachmentCount }}</span>
+            <button
+              class="outline push add-assets"
+              data-testid="add-assets"
+              @click="writable(() => show('assets', model), model)"
+            >
+              <Plus :size="16" />{{ t('addAssets') }}
+            </button>
           </div>
-          <div class="attachments">
-            <button v-for="f of attachments" :key="f.path" :title="f.path" @click="show('view', model, f)">
+          <div v-if="!attachmentCount" class="start">{{ t('assetHint') }}</div>
+          <div v-if="previews.length" class="attachments">
+            <button v-for="f of previews" :key="f.path" :title="f.path" @click="show('view', model, f)">
               <span v-if="f.group === 'video'" class="film"
                 ><video preload="metadata" muted :src="media(model, f)"></video><Play :size="25" fill="white"
               /></span>
               <Preview v-else :src="media(model, f)" :alt="base(f.path)" /><span>{{ base(f.path) }}</span>
             </button>
+          </div>
+          <div v-if="assets.length" class="rows asset-list">
+            <div v-for="f of assets" :key="f.path" class="asset-row">
+              <FileText :size="19" class="dim" />
+              <div class="desc" :title="f.path">
+                <strong>{{ f.path.replace(/^assets\//i, '') }}</strong>
+                <div class="byline">
+                  <span>{{ size(f.size) }}</span
+                  ><span>{{ date(f.modified) }}</span>
+                </div>
+              </div>
+              <a
+                class="asset-download"
+                :href="download(model, f)"
+                :download="base(f.path)"
+                :title="t('download')"
+                :aria-label="t('downloadFile', { name: base(f.path) })"
+              >
+                <Download :size="16" /><span>{{ t('download') }}</span>
+              </a>
+              <button
+                class="icon"
+                @click="launch(model, 'reveal', f.path)"
+                :title="t('revealFile')"
+                :aria-label="t('revealFile')"
+              >
+                <FolderOpen />
+              </button>
+            </div>
           </div>
         </section>
       </div>

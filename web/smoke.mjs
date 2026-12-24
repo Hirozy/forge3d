@@ -16,6 +16,10 @@ const root = join(scratch, 'models')
 const model = join(root, '034.暴风战斧')
 const original = join(model, 'Stormbreaker + V2.3mf')
 const db = join(root, '.forge3d', 'library.db')
+const pixel = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+)
 
 async function fixture() {
   // Exercise launch failures without touching installed applications or user settings.
@@ -39,10 +43,6 @@ async function fixture() {
       <triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/><triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/></triangles>
     </mesh></object></resources><build><item objectid="1"/></build>
   </model>`
-  const pixel = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-    'base64',
-  )
   await mkdir(model, { recursive: true })
   await writeFile(
     original,
@@ -169,10 +169,97 @@ async function checkLanguages(page, url) {
   await page.getByRole('heading', { name: '暴风战斧' }).waitFor()
   await page.getByText('1 plate', { exact: true }).waitFor()
   await checkLayout(page, 'detail-en')
-  await ui('fork').click()
+  await ui('add-assets').click()
   await page.getByRole('heading', { name: 'Build library index' }).waitFor()
+  await assert.rejects(access(join(model, 'assets')), { code: 'ENOENT' })
   assert.deepEqual(errors, [])
   await page.close()
+}
+
+async function checkAssets(page) {
+  const ui = (id) => page.getByTestId(id)
+  const metadata = join(model, 'model.yaml')
+  const before = await readFile(metadata)
+  // Record two independent silent test clips with Chromium's own video codec.
+  const record = (width) =>
+    page.evaluate(async (width) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = 64
+      const context = canvas.getContext('2d')
+      const stream = canvas.captureStream(10)
+      const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' })
+      const result = new Promise((resolve) => (recorder.ondataavailable = (event) => resolve(event.data)))
+      recorder.start()
+      for (const color of ['teal', 'white', 'teal']) {
+        context.fillStyle = color
+        context.fillRect(0, 0, width, 64)
+        await new Promise((resolve) => setTimeout(resolve, 120))
+      }
+      recorder.stop()
+      stream.getTracks().forEach((track) => track.stop())
+      return [...new Uint8Array(await (await result).arrayBuffer())]
+    }, width)
+  const clips = [
+    { name: '打印过程 + 1.webm', mimeType: 'video/webm', buffer: Buffer.from(await record(64)) },
+    { name: '打印过程 + 2.webm', mimeType: 'video/webm', buffer: Buffer.from(await record(96)) },
+  ]
+  const photo = { name: '成品.png', mimeType: 'image/png', buffer: pixel }
+  const guide = { name: '装配 + 50%.txt', mimeType: 'text/plain', buffer: Buffer.from('Assembly') }
+  await ui('add-assets').click()
+  await ui('upload-assets').setInputFiles(original)
+  assert(await ui('confirm-assets').isDisabled())
+  const files = [...clips, photo, guide]
+  await ui('upload-assets').setInputFiles(files)
+  await checkLayout(page, 'upload-assets')
+  await ui('confirm-assets').click()
+  await ui('confirm-assets').waitFor({ state: 'hidden' })
+  for (const item of files) {
+    assert.deepEqual(await readFile(join(model, 'assets', item.name)), item.buffer)
+  }
+  await page.reload()
+  const attachments = page.locator('.attachments')
+  await attachments.waitFor()
+  await page.locator('.attachments img').evaluate((img) => img.decode())
+  await checkLayout(page, 'attachments')
+  for (const [index, video] of clips.entries()) {
+    await attachments.getByText(video.name, { exact: true }).click()
+    const width = await page.locator('dialog video').evaluate(async (player) => {
+      player.muted = true
+      await player.play()
+      return player.videoWidth
+    })
+    assert.equal(width, [64, 96][index])
+    await page.waitForFunction(() => document.querySelector('dialog video')?.currentTime > 0)
+    await page.keyboard.press('Escape')
+  }
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('.asset-list a[download]').click(),
+  ])
+  assert.equal(download.suggestedFilename(), guide.name)
+  assert.deepEqual(await readFile(await download.path()), guide.buffer)
+
+  // A collision in a dropped batch must spare both the old file and the new sibling.
+  await ui('add-assets').click()
+  await page.locator('dialog .dropzone').evaluate((target, name) => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File(['replacement'], name))
+    dataTransfer.items.add(new File(['solid'], 'part.stl'))
+    target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+  }, guide.name)
+  await ui('confirm-assets').click()
+  await page.locator('dialog [role=alert]').filter({ hasText: '已存在' }).waitFor()
+  await page.locator('dialog [role=status]').waitFor()
+  assert.equal(await page.locator('.asset-queue .asset-row').count(), 1)
+  await checkLayout(page, 'asset-duplicate')
+  await page.locator('.asset-queue input').fill('另一份说明')
+  await ui('confirm-assets').click()
+  await ui('confirm-assets').waitFor({ state: 'hidden' })
+  await page.locator('.asset-list').getByText('part.stl').waitFor()
+  assert.equal(await readFile(join(model, 'assets', '另一份说明.txt'), 'utf8'), 'replacement')
+  assert.deepEqual(await readFile(join(model, 'assets', guide.name)), guide.buffer)
+  assert.deepEqual(await readFile(metadata), before)
 }
 
 async function exercise(page, url) {
@@ -253,6 +340,7 @@ async function exercise(page, url) {
   await page.locator('.tags').getByText('配色').waitFor()
   await button('收藏').click()
   await button('取消收藏').waitFor()
+  await checkAssets(page)
   await page.getByRole('link', { name: '我的收藏' }).click()
   await ui('model-034').waitFor()
   await button('打开推荐').waitFor()
@@ -348,6 +436,7 @@ async function checkPreview(port, locale = 'zh-CN') {
       .first()
       .click()
     await page.locator('.detail .poster').waitFor()
+    await page.getByTestId('add-assets').waitFor()
     const workingCount = first.files.filter((file) => file.group === 'working').length
     for (const button of ['open-bambu', 'open-orca']) {
       assert.equal(await page.getByTestId(button).count(), workingCount)
@@ -413,7 +502,7 @@ try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
         await exercise(page, url)
         console.log(
-          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, retry, refresh, edits, favorites, import, desktop and mobile layouts',
+          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, retry, refresh, edits, favorites, import, attachments, video, downloads, desktop and mobile layouts',
         )
       } finally {
         await browser.close()

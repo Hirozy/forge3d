@@ -1,8 +1,8 @@
 //! Loopback-only HTTP service. The browser can select an indexed relative
 //! path but never passes a local source path to the import or media APIs.
 use crate::{
-    AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, details, image,
-    import, index, launch_result, scan,
+    AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, assets, details,
+    image, import, index, launch_result, scan,
 };
 use axum::{
     Extension, Json, Router,
@@ -42,6 +42,12 @@ use tokio_util::io::ReaderStream;
 struct Web;
 
 const UPLOAD_LIMIT: usize = 1 << 30;
+// Leave room for multipart framing. The file limit is enforced on the stream.
+const ASSET_BODY_LIMIT: usize = if usize::BITS > 32 {
+    (assets::LIMIT + (1 << 20)) as usize
+} else {
+    usize::MAX
+};
 const JSON_LIMIT: usize = 1 << 20;
 
 struct Api {
@@ -176,6 +182,11 @@ fn router(api: Shared) -> Router {
         .route("/api/v1/models/{number}", get(model).patch(update))
         .route("/api/v1/models/{number}/image", get(media))
         .route("/api/v1/models/{number}/video", get(media))
+        .route("/api/v1/models/{number}/download", get(download))
+        .route(
+            "/api/v1/models/{number}/assets",
+            post(upload_asset).layer(DefaultBodyLimit::max(ASSET_BODY_LIMIT)),
+        )
         .route("/api/v1/models/{number}/open", post(launch))
         .route("/api/v1/models/{number}/reveal", post(launch))
         .route("/api/v1/models/{number}/fork", post(fork))
@@ -246,6 +257,7 @@ impl IntoResponse for AppError {
         let status = match self.code.as_str() {
             "NOT_FOUND" => StatusCode::NOT_FOUND,
             "FORBIDDEN" => StatusCode::FORBIDDEN,
+            "FILE_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
             "INDEX_REQUIRED" | "AMBIGUOUS" | "TARGET_EXISTS" | "METADATA_CONFLICT"
             | "NO_PREFERRED_FILE" => StatusCode::CONFLICT,
             "IO_ERROR" => StatusCode::INTERNAL_SERVER_ERROR,
@@ -502,7 +514,7 @@ async fn media(
             Ok((file, mime))
         })
         .await?;
-        return stream_video(file, mime.as_ref(), &headers).await;
+        return stream_file(file, mime.as_ref(), &headers).await;
     }
     let plate = if q.plate.is_empty() {
         0
@@ -523,6 +535,33 @@ async fn media(
         Ok(cached(&headers, &mime, bytes))
     })
     .await
+}
+
+async fn download(
+    State(api): State<Shared>,
+    Path(number): Path<String>,
+    Query(q): Query<MediaRequest>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let (file, name) = blocking(move || {
+        let lib = api.snapshot()?;
+        let model = lib.find(&number)?;
+        let entry = model.find(&q.path)?;
+        let file = image::open_asset(&api.root, model, entry)?;
+        let name = entry.path.rsplit('/').next().unwrap_or_default();
+        // filename* uses UTF-8 percent encoding and literal spaces must be %20.
+        let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+        Ok((file, name.replace('+', "%20").replace('*', "%2A")))
+    })
+    .await?;
+    let mut response = stream_file(file, "application/octet-stream", &headers).await?;
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        format!("attachment; filename*=UTF-8''{name}")
+            .parse()
+            .unwrap(),
+    );
+    Ok(response)
 }
 
 // Convert inclusive HTTP byte positions to half-open file ranges. Ignore
@@ -562,7 +601,7 @@ fn byte_ranges(value: &str, size: u64) -> Option<Vec<Range<u64>>> {
     (!ranges.is_empty()).then_some(ranges)
 }
 
-fn multipart_video(
+fn multipart_ranges(
     mut file: tokio::fs::File,
     mime: &str,
     size: u64,
@@ -603,7 +642,7 @@ fn multipart_video(
     )
 }
 
-async fn stream_video(file: std::fs::File, mime: &str, headers: &HeaderMap) -> Result<Response> {
+async fn stream_file(file: std::fs::File, mime: &str, headers: &HeaderMap) -> Result<Response> {
     let mut file = tokio::fs::File::from_std(file);
     let size = file.metadata().await?.len();
     let mime = if mime.starts_with("video/") {
@@ -649,7 +688,7 @@ async fn stream_video(file: std::fs::File, mime: &str, headers: &HeaderMap) -> R
                 count,
             )
         }
-        _ => multipart_video(file, mime, size, ranges),
+        _ => multipart_ranges(file, mime, size, ranges),
     };
     let h = response.headers_mut();
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -660,6 +699,83 @@ async fn stream_video(file: std::fs::File, mime: &str, headers: &HeaderMap) -> R
     );
     *response.body_mut() = body;
     Ok(response)
+}
+
+fn exceeds_limit(request: &Request, limit: usize) -> bool {
+    request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|n| n.parse::<u64>().ok())
+        .is_some_and(|n| n > limit as u64)
+}
+
+fn invalid_asset_upload() -> AppError {
+    AppError::new(
+        "INVALID_REQUEST",
+        "Upload one complete attachment in the file field.",
+        "请在 file 字段中上传一个完整的附件",
+    )
+}
+
+fn asset_read_error(err: axum::extract::multipart::MultipartError) -> AppError {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        assets::too_large()
+    } else {
+        invalid_asset_upload()
+    }
+}
+
+async fn upload_asset(
+    State(api): State<Shared>,
+    Path(number): Path<String>,
+    Extension(Language(zh)): Extension<Language>,
+    request: Request,
+) -> Result<Response> {
+    api.writable()?;
+    if exceeds_limit(&request, ASSET_BODY_LIMIT) {
+        return Err(assets::too_large());
+    }
+    let mut form = Multipart::from_request(request, &())
+        .await
+        .map_err(|_| invalid_asset_upload())?;
+    let mut part = form
+        .next_field()
+        .await
+        .map_err(asset_read_error)?
+        .filter(|field| field.name() == Some("file"))
+        .ok_or_else(invalid_asset_upload)?;
+    let name = part
+        .file_name()
+        .ok_or_else(invalid_asset_upload)?
+        .to_owned();
+    let root = api.root.clone();
+    let id = number.clone();
+    let (upload, file) = blocking(move || assets::begin(&root, &id, &name)).await?;
+    let mut file = tokio::io::BufWriter::with_capacity(256 << 10, tokio::fs::File::from_std(file));
+    let mut size = 0;
+    while let Some(chunk) = part.chunk().await.map_err(asset_read_error)? {
+        size += chunk.len() as u64;
+        if size > assets::LIMIT {
+            return Err(assets::too_large());
+        }
+        file.write_all(&chunk).await?;
+    }
+    drop(part);
+    if form.next_field().await.map_err(asset_read_error)?.is_some() {
+        return Err(invalid_asset_upload());
+    }
+    file.flush().await?;
+    file.get_ref().sync_all().await?;
+    drop(file);
+    let model = blocking(move || {
+        api.writable()?;
+        let result = upload.finish(&api.root, &number, size);
+        api.invalidate();
+        result
+    })
+    .await?;
+    Ok(Json(model.localized(zh)).into_response())
 }
 
 fn upload_error() -> AppError {
@@ -676,13 +792,7 @@ async fn upload(
     request: Request,
 ) -> Result<Response> {
     api.writable()?;
-    if request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|n| n.parse::<u64>().ok())
-        .is_some_and(|n| n > UPLOAD_LIMIT as u64)
-    {
+    if exceeds_limit(&request, UPLOAD_LIMIT) {
         return Err(upload_error());
     }
     let mut form = Multipart::from_request(request, &()).await.map_err(|_| {
@@ -1011,6 +1121,138 @@ pub(crate) mod tests {
         let (status, _, body) = request(&app, "GET", route, "", &[("range", "bytes=0-,0-")]).await;
         assert_eq!(status, 200);
         assert_eq!(body, b"abcdefghij");
+    }
+
+    #[tokio::test]
+    async fn attach_and_retrieve_files_in_an_existing_model() {
+        let (tmp, original) = fixture();
+        let app = app(&tmp);
+        let dir = tmp.path().join("034.暴风");
+        let route = "/models/034/assets";
+        let headers = [
+            ("x-forge3d", "1"),
+            ("content-type", "multipart/form-data; boundary=BOUND"),
+        ];
+        let form = |name: &str, contents: &str| {
+            format!(
+                "--BOUND\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n{contents}\r\n--BOUND--\r\n"
+            )
+        };
+        let clip = "0123456789".repeat(220_000); // larger than Axum's default limit
+        assert_eq!(
+            request(&app, "POST", route, form("clip.mp4", "preview"), &headers)
+                .await
+                .0,
+            409
+        );
+        assert!(!dir.join("assets").exists());
+        scan::scan(tmp.path(), true).unwrap();
+        // Prime the snapshot to verify immediate playback after a successful upload.
+        let video = "/models/034/video?path=assets%2Fclip.mp4";
+        assert_eq!(request(&app, "GET", video, "", &[]).await.0, 404);
+        let (status, _, data) =
+            request(&app, "POST", route, form("clip.mp4", &clip), &headers).await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&data));
+        let model: Value = serde_json::from_slice(&data).unwrap();
+        assert!(model["files"].as_array().unwrap().iter().any(|f| {
+            f["group"] == "video" && f["path"] == "assets/clip.mp4" && f["size"] == clip.len()
+        }));
+        let (status, h, data) = request(&app, "GET", video, "", &[("range", "bytes=-4")]).await;
+        assert_eq!(status, 206);
+        assert_eq!(h[header::CONTENT_TYPE], "video/mp4");
+        assert_eq!(data, b"6789");
+        let (status, _, data) =
+            request(&app, "POST", route, form("clip.mp4", "replace"), &headers).await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&data).unwrap()["code"],
+            "TARGET_EXISTS"
+        );
+        assert_eq!(
+            fs::read(dir.join("assets/clip.mp4")).unwrap(),
+            clip.as_bytes()
+        );
+
+        let name = "图 + 1#.pdf";
+        let content = "<script>unused</script>";
+        assert_eq!(
+            request(&app, "POST", route, form(name, content), &headers)
+                .await
+                .0,
+            200
+        );
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", &format!("assets/{name}"))
+            .finish();
+        let url = format!("/models/034/download?{query}");
+        let (status, h, data) = request(&app, "GET", &url, "", &[]).await;
+        assert_eq!(status, 200);
+        assert_eq!(h[header::CONTENT_TYPE], "application/octet-stream");
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(
+            h[header::CONTENT_DISPOSITION],
+            "attachment; filename*=UTF-8''%E5%9B%BE%20%2B%201%23.pdf"
+        );
+        assert_eq!(data, content.as_bytes());
+        for (url, status) in [
+            (format!("/models/034/image?kind=asset&{query}"), 400),
+            (format!("/models/034/video?{query}"), 400),
+            ("/models/034/download?path=A%2BB.3mf".into(), 400),
+            ("/models/034/download?path=..%2Fprivate.txt".into(), 404),
+        ] {
+            assert_eq!(request(&app, "GET", &url, "", &[]).await.0, status, "{url}");
+        }
+        assert_eq!(fs::read(dir.join("A+B.3mf")).unwrap(), original);
+        assert!(!dir.join("model.yaml").exists());
+    }
+
+    #[tokio::test]
+    async fn incomplete_or_invalid_uploads_leave_no_attachment() {
+        let (tmp, _) = fixture();
+        let app = app(&tmp);
+        let dir = tmp.path().join("034.暴风/assets");
+        scan::scan(tmp.path(), true).unwrap();
+        let route = "/models/034/assets";
+        let headers = [
+            ("x-forge3d", "1"),
+            ("accept-language", "zh-CN"),
+            ("content-type", "multipart/form-data; boundary=BOUND"),
+        ];
+        let part = "--BOUND\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.mp4\"\r\n\r\n";
+        let end = "\r\n--BOUND--\r\n";
+        let valid = format!("{part}data{end}");
+        assert_eq!(
+            request(&app, "POST", route, valid.clone(), &headers[1..])
+                .await
+                .0,
+            403
+        );
+        assert_eq!(
+            request(&app, "POST", "/models/999/assets", valid.clone(), &headers)
+                .await
+                .0,
+            404
+        );
+        let mut large = headers.to_vec();
+        large.push(("content-length", "5000000000"));
+        let (status, _, data) = request(&app, "POST", route, "", &large).await;
+        assert_eq!(status, 413);
+        assert!(String::from_utf8(data).unwrap().contains("4 GiB"));
+        for body in [
+            format!("{part}{}", "x".repeat(300_000)),
+            format!("{part}data\r\n{valid}"),
+            format!("{part}{end}"),
+            valid.replace("\"file\"", "\"extra\""),
+            valid.replace("clip.mp4", "../outside.mp4"),
+            valid.replace("clip.mp4", "original.3mf"),
+            valid.replace("clip.mp4", "model.yaml"),
+            valid.replace("clip.mp4", "page.html"),
+        ] {
+            let (status, _, data) = request(&app, "POST", route, body, &headers).await;
+            assert_eq!(status, 400, "{}", String::from_utf8_lossy(&data));
+            assert!(!dir.exists() || fs::read_dir(&dir).unwrap().next().is_none());
+        }
+        assert!(!tmp.path().join("034.暴风/outside.mp4").exists());
     }
 
     #[tokio::test]

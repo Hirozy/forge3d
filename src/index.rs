@@ -266,6 +266,40 @@ mod tests {
     }
 
     #[test]
+    fn attachments_are_indexed_without_entering_the_project_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("002.Sample/assets");
+        fs::create_dir_all(&dir).unwrap();
+        let manual = dir.join("guide.pdf");
+        fs::write(&manual, b"v1").unwrap();
+        let path = root.canonicalize().unwrap().join(DIR).join(DB);
+        let read_entry = || {
+            let db = open_snapshot(&path).unwrap();
+            db.query_row(
+                "SELECT data FROM files WHERE dir = ? AND path = ?",
+                ["002.Sample", "assets/guide.pdf"],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .map(|data| serde_json::from_slice::<FileEntry>(&data).unwrap())
+        };
+        crate::scan::scan(root, true).unwrap();
+        let entry = read_entry().unwrap();
+        assert_eq!(entry.group, "asset");
+        assert_eq!(entry.size, 2);
+        assert!(cached_projects(root).unwrap().is_empty());
+        fs::write(&manual, b"updated").unwrap();
+        crate::scan::scan(root, true).unwrap();
+        assert_eq!(read_entry().unwrap().size, 7);
+        fs::remove_file(&manual).unwrap();
+        crate::scan::rebuild(root).unwrap();
+        assert!(matches!(
+            read_entry(),
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        ));
+    }
+
+    #[test]
     fn digest_keeps_legacy_json_encoding() {
         let model = Model {
             name: "A&B<中文>\u{2028}\u{2029}".into(),
