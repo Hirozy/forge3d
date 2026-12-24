@@ -448,6 +448,34 @@ async function checkAgentSetup(page) {
   await ui('agent-ready').waitFor()
   assert.equal(await ui('agent-files').locator('[data-status=unchanged]').count(), 4)
   assert.equal(await ui('confirm-agent-init').count(), 0)
+  // Simulate an older release with different instructions and a moved binary.
+  const oldGuide = text.replace('set_file_notes', 'obsolete_tool') + '\nLocal policy\n'
+  await writeFile(guide, oldGuide)
+  const other = { command: 'keep' }
+  const servers = { forge3d: { command: 'old-path' }, other }
+  await writeFile(config, JSON.stringify({ mcpServers: servers }))
+  await ui('reload-agent-preview').click()
+  await ui('agent-conflict').waitFor()
+  assert.equal(await ui('agent-force').isChecked(), false)
+  await ui('agent-force').check()
+  await ui('confirm-agent-init').waitFor()
+  assert.match(await ui('agent-command').innerText(), /agent init --force/)
+  assert.equal(await ui('agent-files').locator('[data-status=update]').count(), 4)
+  await checkLayout(page, 'agent-force')
+  assert.equal(await readFile(guide, 'utf8'), oldGuide)
+  await ui('agent-force').uncheck()
+  await ui('agent-conflict').waitFor()
+  assert.deepEqual(JSON.parse(await readFile(config, 'utf8')).mcpServers, servers)
+  for (let i = 0; i < 2; i++) {
+    await ui('agent-force').check()
+    await ui('confirm-agent-init').click()
+    await ui('agent-ready').waitFor()
+    assert.equal(await ui('agent-force').isChecked(), false)
+    assert.equal(await ui('agent-files').locator('[data-status=updated]').count(), 4)
+    assert.equal(await readFile(guide, 'utf8'), text + '\nLocal policy\n')
+    assert.deepEqual(JSON.parse(await readFile(config, 'utf8')).mcpServers, { forge3d, other })
+    assert.equal((await readFile(join(root, 'CLAUDE.md'), 'utf8')).trim(), '@AGENTS.md')
+  }
   await ui('back-to-settings').click()
 }
 

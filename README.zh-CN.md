@@ -172,7 +172,16 @@ CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用�
 | `.codex/config.toml` | Codex 的项目级 `forge3d` MCP 服务配置 |
 | `.mcp.json` | Claude Code 的项目级 `forge3d` MCP 服务配置 |
 
-初始化会保留已有说明和其他 MCP 服务。遇到配置冲突时会跳过对应文件，例如已有的 `forge3d` 服务指向其他模型库。重复初始化不会改写内容相同的文件。两份配置都使用当前程序和模型库的绝对路径，移动后请核对并更新路径。
+重复初始化可以补齐缺失的文件。默认情况下，内容相同的文件保持不变，遇到操作说明或同名 MCP 服务配置冲突时会跳过对应文件。
+
+升级 Forge3D、移动程序或模型库后，可以在初始化窗口勾选「强制更新」，核对新路径，再点击「确认初始化」。命令行也支持先预览，再强制更新。
+
+```sh
+./forge3d agent init --force --dry-run
+./forge3d agent init --force
+```
+
+强制更新会在原目录重写文件，即使内容相同也会写入。更新范围包括 `AGENTS.md` 中 `<!-- forge3d:begin -->` 和 `<!-- forge3d:end -->` 之间的说明，以及两份 MCP 配置中的整个 `forge3d` 条目。**这些位置的手动修改会被覆盖。** 请将个人说明写在标记之外。其他说明和 MCP 服务都会保留，`CLAUDE.md` 中缺少引用时才会补上。配置格式错误、标记不完整或重复、文件存在链接时仍会跳过。
 
 ## 接入 MCP 和 HTTP API
 
@@ -188,7 +197,7 @@ args = ["mcp"]
 
 | 用途 | MCP 工具 | HTTP 接口 |
 | --- | --- | --- |
-| 预览或初始化 Agent | — | 先用 `GET /agent/init` 预览，再通过 `POST /agent/init` 仅提交预览返回的 `revision` |
+| 预览或初始化 Agent | — | 先用 `GET /agent/init` 预览，再通过 `POST /agent/init` 提交预览返回的 `revision`。强制更新时，预览需带上 `?force=true`，提交时在请求体中加上 `"force": true`。 |
 | 扫描或预览 | `scan_library` | `POST /scan`，预览传 `{"dry_run":true}` |
 | 搜索、查看详情 | `search_models`、`get_model` | `GET /models?query=034`、`GET /models/{n}` |
 | 编辑、设置推荐 | `update_model`、`set_preferred_file` | `PATCH /models/{n}` |

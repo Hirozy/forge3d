@@ -1108,6 +1108,28 @@ footer {
   grid-template-columns: minmax(0, 1fr);
   gap: 17px;
 }
+.agent-options,
+.agent-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.agent-options {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.agent-options label {
+  cursor: pointer;
+}
+.agent-options .link {
+  min-height: 32px;
+  font-size: 13px;
+}
+.agent-options + .warning {
+  margin-top: 8px;
+  font-size: 13px;
+}
 .agent-paths {
   grid-template-columns: max-content minmax(0, 1fr);
   font-size: 13px;
@@ -1146,9 +1168,9 @@ footer {
   margin-top: 2px;
 }
 .agent-footer code {
+  flex-basis: 100%;
   align-items: center;
   color: var(--soft);
-  margin-right: auto;
 }
 form label,
 .popup label {
@@ -1254,7 +1276,8 @@ fieldset label {
   min-height: 30px;
   font-size: 14px;
 }
-input[type='radio'] {
+input[type='radio'],
+.agent-options input {
   width: 16px;
   height: 16px;
   margin: 0;
@@ -1781,9 +1804,6 @@ dt {
   }
 }
 @media (max-width: 470px) {
-  .agent-footer code {
-    flex-basis: 100%;
-  }
   .original-title {
     display: grid;
     grid-template-columns: auto 1fr auto;

@@ -376,14 +376,28 @@ async fn parse<T: DeserializeOwned>(request: Request) -> Result<T> {
         .map_err(|_| invalid_request())
 }
 
-async fn preview_agent(State(api): State<Shared>) -> Result<Json<agent::Report>> {
-    blocking(move || agent::preview(&api.root)).await.map(Json)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentPreview {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn preview_agent(
+    State(api): State<Shared>,
+    Query(args): Query<AgentPreview>,
+) -> Result<Json<agent::Report>> {
+    blocking(move || agent::preview(&api.root, args.force))
+        .await
+        .map(Json)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgentInitRequest {
     revision: String,
+    #[serde(default)]
+    force: bool,
 }
 
 async fn init_agent(State(api): State<Shared>, request: Request) -> Result<Json<agent::Report>> {
@@ -392,7 +406,7 @@ async fn init_agent(State(api): State<Shared>, request: Request) -> Result<Json<
         return Err(invalid_request());
     }
     // Agent setup only touches workspace configuration and needs no model index.
-    blocking(move || agent::init(&api.root, Some(&args.revision)))
+    blocking(move || agent::init(&api.root, Some(&args.revision), args.force))
         .await
         .map(Json)
 }
@@ -1088,6 +1102,55 @@ pub(crate) mod tests {
         );
         assert!(!index::indexed(tmp.path()));
         assert_eq!(fs::read(tmp.path().join("034.暴风/A+B.3mf")).unwrap(), data);
+    }
+
+    #[tokio::test]
+    async fn agent_force_requires_a_matching_preview_and_rechecks_edits() {
+        use serde_json::json;
+        let (tmp, _) = fixture();
+        let app = app(&tmp);
+        let route = "/agent/init";
+        let forced = "/agent/init?force=true";
+        let get = async |path: &str| {
+            let (status, _, body) = request(&app, "GET", path, "", &[]).await;
+            assert_eq!(status, 200);
+            serde_json::from_slice::<Value>(&body).unwrap()
+        };
+        let post = |rev: &Value| {
+            let body = json!({"revision":rev, "force":true}).to_string();
+            request(&app, "POST", route, body, WRITE)
+        };
+        // Even if all files would be created identically, changing force
+        // must invalidate the ordinary preview.
+        let regular = get(route).await;
+        assert_eq!(post(&regular["revision"]).await.0, 409);
+        let plan = get(forced).await;
+        let guide = tmp.path().join("AGENTS.md");
+        fs::write(&guide, "Personal instructions\n").unwrap();
+        assert_eq!(post(&plan["revision"]).await.0, 409);
+        assert!(!tmp.path().join(".mcp.json").exists());
+        assert_eq!(
+            fs::read_to_string(&guide).unwrap(),
+            "Personal instructions\n"
+        );
+        let plan = get(forced).await;
+        assert_eq!(post(&plan["revision"]).await.0, 200);
+        let plan = get(forced).await;
+        assert!(
+            plan["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["status"] == "update")
+        );
+        assert_eq!(post(&plan["revision"]).await.0, 200);
+        assert!(
+            get(route).await["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["status"] == "unchanged")
+        );
     }
 
     #[tokio::test]

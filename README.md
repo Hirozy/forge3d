@@ -172,7 +172,16 @@ Start a new agent session in the displayed workspace and review any prompts to t
 | `.codex/config.toml` | The project-level `forge3d` MCP server for Codex |
 | `.mcp.json` | The project-level `forge3d` MCP server for Claude Code |
 
-Setup preserves existing instructions and other MCP servers. It skips conflicts, including an existing `forge3d` server with different settings. Repeating setup leaves matching files unchanged. Both clients use absolute paths to the current executable and library. If you move either, review the paths in both configurations.
+Repeat setup to restore missing files. By default, matching files stay unchanged and Forge3D skips conflicting instructions or server settings.
+
+After upgrading Forge3D or moving the executable or library, select **Force update** in the setup dialog. Check the new paths and choose **Apply changes**. The CLI supports the same operation.
+
+```sh
+./forge3d agent init --force --dry-run
+./forge3d agent init --force
+```
+
+Force mode rewrites the workspace files in place, even when they already match. It replaces the section between `<!-- forge3d:begin -->` and `<!-- forge3d:end -->` in `AGENTS.md` and the entire `forge3d` entry in both MCP configurations. **Custom edits inside those sections are lost.** Keep personal instructions outside the markers. Other servers and instructions are preserved. The `CLAUDE.md` import is added only if missing. Invalid configurations, ambiguous markers and linked files are still skipped.
 
 ## Connect via MCP or HTTP
 
@@ -188,7 +197,7 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 
 | Action | MCP tool | HTTP endpoint |
 | --- | --- | --- |
-| Preview or apply agent setup | — | `GET /agent/init`, then `POST /agent/init` with only the preview's `revision` |
+| Preview or apply agent setup | — | `GET /agent/init`, then `POST /agent/init` with the preview's `revision`. For a forced update, preview with `?force=true` and include `"force": true` in the POST body. |
 | Scan or preview | `scan_library` | `POST /scan` with `{"dry_run":true}` for a preview |
 | Search or get details | `search_models`, `get_model` | `GET /models?query=034`, `GET /models/{n}` |
 | Edit metadata or set a preferred file | `update_model`, `set_preferred_file` | `PATCH /models/{n}` |

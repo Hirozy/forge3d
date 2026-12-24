@@ -59,6 +59,9 @@ enum AgentCommand {
         /// Preview the workspace and planned file changes without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Rewrite the Forge3D instructions and MCP entries, even if already configured.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -335,11 +338,11 @@ pub fn run() -> Result<()> {
     match command {
         Command::Serve { port } => serve(root, Some(port)),
         Command::Mcp => serve(root, None),
-        Command::Agent(AgentCommand::Init { dry_run }) => {
+        Command::Agent(AgentCommand::Init { dry_run, force }) => {
             let report = if dry_run {
-                agent::preview(&root)?
+                agent::preview(&root, force)?
             } else {
-                agent::init(&root, None)?
+                agent::init(&root, None, force)?
             };
             output(&report, json)
         }

@@ -1,4 +1,4 @@
-//! Project-local agent setup. The request supplies only the preview revision.
+//! Project-local agent setup. Requests select a mode and confirm its preview.
 //! All paths, instructions and executable arguments are chosen on this host.
 mod config;
 
@@ -11,6 +11,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const GUIDE: &str = include_str!("agent/instructions.md");
+const BEGIN: &str = "<!-- forge3d:begin -->";
+const END: &str = "<!-- forge3d:end -->";
 const CODEX: &str = ".codex/config.toml";
 const FILES: [&str; 4] = ["AGENTS.md", "CLAUDE.md", CODEX, ".mcp.json"];
 const MAX_BYTES: u64 = 1 << 20;
@@ -20,6 +22,7 @@ pub(crate) struct Report {
     workspace: PathBuf,
     root: PathBuf,
     executable: PathBuf,
+    force: bool,
     revision: String,
     files: Vec<Change>,
 }
@@ -55,15 +58,48 @@ fn append(text: &str, block: &str) -> String {
     format!("{text}{separator}{block}")
 }
 
-fn render(path: &str, existing: Option<&str>, exe: &str, root: &str) -> Option<String> {
+fn instructions(text: &str, force: bool) -> Option<String> {
+    let mut markers = text.match_indices("<!-- forge3d:");
+    let Some((start, _)) = markers.next() else {
+        return Some(append(text, GUIDE));
+    };
+    // Only one complete, unambiguous section belongs to Forge3D. Never
+    // guess where personal instructions end, even with --force.
+    let (end, _) = markers.next()?;
+    if markers.next().is_some()
+        || !text[start..].starts_with(BEGIN)
+        || !text[end..].starts_with(END)
+    {
+        return None;
+    }
+    let end = end + END.len();
+    let block = &text[start..end];
+    let guide = GUIDE.trim_end();
+    if block.replace("\r\n", "\n") == guide {
+        return Some(text.to_owned());
+    }
+    if !force {
+        return None;
+    }
+    let mut result = text.to_owned();
+    if block.contains("\r\n") {
+        result.replace_range(start..end, &guide.replace('\n', "\r\n"));
+    } else {
+        result.replace_range(start..end, guide);
+    }
+    Some(result)
+}
+
+fn render(
+    path: &str,
+    existing: Option<&str>,
+    exe: &str,
+    root: &str,
+    force: bool,
+) -> Option<String> {
     let text = existing.unwrap_or_default();
     match path {
-        "AGENTS.md" if text.replace("\r\n", "\n").contains(GUIDE.trim_end()) => {
-            Some(text.to_owned())
-        }
-        // Keep a manually edited Forge3D section intact and flag it for review.
-        "AGENTS.md" if text.contains("<!-- forge3d:") => None,
-        "AGENTS.md" => Some(append(text, GUIDE)),
+        "AGENTS.md" => instructions(text, force),
         "CLAUDE.md" => {
             if text
                 .lines()
@@ -74,8 +110,8 @@ fn render(path: &str, existing: Option<&str>, exe: &str, root: &str) -> Option<S
                 Some(append(text, "@AGENTS.md\n"))
             }
         }
-        CODEX => config::codex(existing, exe, root),
-        ".mcp.json" => config::claude(existing, exe, root),
+        CODEX => config::codex(existing, exe, root, force),
+        ".mcp.json" => config::claude(existing, exe, root, force),
         _ => None,
     }
 }
@@ -120,7 +156,7 @@ fn conflict() -> AppError {
     )
 }
 
-fn plan(dir: &Directory, workspace: PathBuf, root: &Path) -> Result<Report> {
+fn plan(dir: &Directory, workspace: PathBuf, root: &Path, force: bool) -> Result<Report> {
     let executable = std::env::current_exe()?;
     let invalid = || {
         AppError::new(
@@ -133,11 +169,11 @@ fn plan(dir: &Directory, workspace: PathBuf, root: &Path) -> Result<Report> {
     let library = root.to_str().ok_or_else(invalid)?;
     let mut files = Vec::with_capacity(FILES.len());
     let mut revision = Sha256::new();
-    revision.update(serde_json::to_vec(&(&workspace, library, exe))?);
+    revision.update(serde_json::to_vec(&(&workspace, library, exe, force))?);
     for path in FILES {
         let (before, mut after) = match current(dir, path) {
             Ok(before) => {
-                let after = render(path, before.as_deref(), exe, library)
+                let after = render(path, before.as_deref(), exe, library, force)
                     .filter(|s| s.len() as u64 <= MAX_BYTES);
                 (before, after)
             }
@@ -154,7 +190,7 @@ fn plan(dir: &Directory, workspace: PathBuf, root: &Path) -> Result<Report> {
         let status = match (&before, &after) {
             (_, None) => "conflict",
             (None, _) => "create",
-            (Some(a), Some(b)) if a == b => "unchanged",
+            (Some(a), Some(b)) if !force && a == b => "unchanged",
             _ => "update",
         };
         revision.update(serde_json::to_vec(&(path, &before, &after))?);
@@ -169,6 +205,7 @@ fn plan(dir: &Directory, workspace: PathBuf, root: &Path) -> Result<Report> {
         workspace,
         root: root.to_owned(),
         executable,
+        force,
         revision: format!("{:x}", revision.finalize()),
         files,
     })
@@ -190,21 +227,21 @@ fn location(root: &Path) -> Result<PathBuf> {
     Ok(folder)
 }
 
-pub(crate) fn preview(root: &Path) -> Result<Report> {
+pub(crate) fn preview(root: &Path, force: bool) -> Result<Report> {
     let folder = location(root)?;
-    plan(&open_root(&folder)?, folder, root)
+    plan(&open_root(&folder)?, folder, root, force)
 }
 
-pub(crate) fn init(root: &Path, revision: Option<&str>) -> Result<Report> {
+pub(crate) fn init(root: &Path, revision: Option<&str>, force: bool) -> Result<Report> {
     let folder = location(root)?;
     let dir = lock_library(&folder)?;
-    let mut report = plan(&dir, folder, root)?;
+    let mut report = plan(&dir, folder, root, force)?;
     if revision.is_some_and(|value| value != report.revision) {
         return Err(conflict());
     }
     for change in &mut report.files {
         let Some(after) = &change.after else { continue };
-        if change.before.as_ref() == Some(after) {
+        if change.status == "unchanged" {
             continue;
         }
         let sub;
@@ -237,6 +274,31 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn force_refreshes_one_complete_guide_and_preserves_personal_text() {
+        for newline in ["\n", "\r\n"] {
+            let old =
+                format!("我的说明\n{BEGIN}\nold guide\n{END}\nAfter\n").replace('\n', newline);
+            assert!(instructions(&old, false).is_none());
+            let new = instructions(&old, true).unwrap();
+            assert_eq!(
+                new,
+                format!("我的说明\n{GUIDE}After\n").replace('\n', newline)
+            );
+            for force in [true, false] {
+                assert_eq!(instructions(&new, force).unwrap(), new);
+            }
+        }
+        for ambiguous in [
+            format!("{BEGIN}\nunfinished"),
+            format!("{END}\n{BEGIN}"),
+            format!("{GUIDE}personal\n{GUIDE}"),
+            format!("{BEGIN}\n{BEGIN}\n{END}"),
+        ] {
+            assert!(instructions(&ambiguous, true).is_none());
+        }
+    }
+
+    #[test]
     fn merges_english_guide_without_replacing_personal_instructions_or_exposing_secrets() {
         let temp = tempdir().unwrap();
         let root = temp.path();
@@ -250,13 +312,13 @@ mod tests {
         .unwrap();
         let existing = r#"{"mcpServers":{"forge3d":{"command":"personal"}}}"#;
         fs::write(root.join(".mcp.json"), existing).unwrap();
-        let first = preview(root).unwrap();
+        let first = preview(root, false).unwrap();
         assert!(
             !serde_json::to_string(&first)
                 .unwrap()
                 .contains("private-setting")
         );
-        let result = init(root, Some(&first.revision)).unwrap();
+        let result = init(root, Some(&first.revision), false).unwrap();
         assert_eq!(
             result.files.iter().map(|f| f.status).collect::<Vec<_>>(),
             ["updated", "unchanged", "updated", "conflict"]
@@ -280,7 +342,7 @@ mod tests {
             fs::read_to_string(root.join(".mcp.json")).unwrap(),
             existing
         );
-        let next = init(root, None).unwrap();
+        let next = init(root, None, false).unwrap();
         assert_eq!(next.files[0].status, "unchanged");
         assert_eq!(fs::read_to_string(root.join("AGENTS.md")).unwrap(), guide);
     }
@@ -303,8 +365,10 @@ mod tests {
             fs::write(root.join(".codex"), b"file").unwrap();
             fs::hard_link(&original, root.join(".mcp.json")).unwrap();
         }
-        let report = init(root, None).unwrap();
-        assert!(report.files.iter().all(|f| f.status == "conflict"));
+        for force in [false, true] {
+            let report = init(root, None, force).unwrap();
+            assert!(report.files.iter().all(|f| f.status == "conflict"));
+        }
         assert_eq!(fs::read(original).unwrap(), b"test");
         assert!(!root.join("CLAUDE.md").exists());
         assert!(!outside.path().join("config.toml").exists());

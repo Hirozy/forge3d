@@ -181,6 +181,78 @@ fn agent_init_previews_then_configures_only_the_selected_workspace() {
 }
 
 #[test]
+fn force_refreshes_generated_workspace_files_in_place() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let workspace = home.join("Forge3D");
+    fs::create_dir(&workspace).unwrap();
+    let init = ["agent", "init", "--json"];
+    success(home, &init);
+    let guide = workspace.join("AGENTS.md");
+    let original = fs::read_to_string(&guide).unwrap();
+    let outdated = format!(
+        "# My rules\n{}\nPersonal notes\n",
+        original.replace("set_file_notes", "outdated_tool")
+    );
+    fs::write(&guide, &outdated).unwrap();
+    let codex = workspace.join(".codex/config.toml");
+    let claude = workspace.join(".mcp.json");
+    let stale_toml = "# custom\n[mcp_servers.forge3d]\ncommand = 'outdated'\n";
+    let stale_json =
+        r#"{"mcpServers":{"forge3d":{"command":"outdated"},"other":{"command":"keep"}}}"#;
+    fs::write(&codex, stale_toml).unwrap();
+    fs::write(&claude, stale_json).unwrap();
+    fs::remove_file(workspace.join("CLAUDE.md")).unwrap();
+    let ordinary = success(home, &init);
+    assert!(
+        ordinary["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["status"] == "conflict")
+    );
+    let preview = success(home, &["agent", "init", "--force", "--dry-run"]);
+    assert_eq!(preview["force"], true);
+    assert_eq!(fs::read_to_string(&guide).unwrap(), outdated);
+    assert_eq!(fs::read_to_string(&codex).unwrap(), stale_toml);
+    assert_eq!(fs::read_to_string(&claude).unwrap(), stale_json);
+    assert!(!workspace.join("CLAUDE.md").exists());
+    for _ in 0..2 {
+        let report = success(home, &["agent", "init", "--force"]);
+        assert!(
+            report["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| matches!(f["status"].as_str(), Some("updated" | "created")))
+        );
+        assert_eq!(
+            fs::read_to_string(&guide).unwrap(),
+            format!("# My rules\n{original}\nPersonal notes\n")
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join("CLAUDE.md")).unwrap(),
+            "@AGENTS.md\n"
+        );
+        let toml = fs::read_to_string(&codex).unwrap();
+        assert!(toml.contains("# custom") && !toml.contains("outdated"));
+        let config: Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+        assert_eq!(config["mcpServers"]["other"]["command"], "keep");
+        assert_eq!(
+            config["mcpServers"]["forge3d"]["command"],
+            report["executable"]
+        );
+    }
+    assert!(
+        success(home, &init)["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["status"] == "unchanged")
+    );
+}
+
+#[test]
 fn import_fork_and_patch_with_explicit_clears() {
     let tmp = tempdir().unwrap();
     let home = tmp.path();

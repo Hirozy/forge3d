@@ -43,6 +43,12 @@ export const dialogMessages = {
     '在 AGENTS.md 中添加英文操作说明，并为 Codex 和 Claude Code 配置 Forge3D MCP 服务。',
   ],
   agentWorkspace: ['Workspace', '工作目录'],
+  agentForce: ['Force update', '强制更新'],
+  agentForceHint: [
+    'Even if unchanged, the marked section in AGENTS.md and the forge3d MCP entries in both configs will be rewritten from the current template. Other content stays intact.',
+    '即使内容相同，也会用当前模板重写 AGENTS.md 中的标记区块和两份配置中的 forge3d MCP 条目。其他内容保留。',
+  ],
+  agentRefresh: ['Refresh preview', '刷新预览'],
   agentExecutable: ['Executable', '程序路径'],
   agentCreate: ['Create', '将创建'],
   agentUpdate: ['Update', '将更新'],
@@ -55,8 +61,8 @@ export const dialogMessages = {
     '有冲突的文件会跳过。使用前请在工作目录中检查这些文件。',
   ],
   agentReady: [
-    'Setup is complete. Start a new session in the workspace. Review any prompts to trust the folder and approve MCP.',
-    '配置已就绪。请在工作目录中启动新会话，按客户端提示确认目录信任和 MCP 授权。',
+    'Agent files are up to date. Start a new session in the workspace. Review any prompts to trust the folder and approve MCP.',
+    '配置已是最新。请在工作目录中启动新会话，按客户端提示确认目录信任和 MCP 授权。',
   ],
   agentConfirm: ['Apply changes', '确认初始化'],
   agentBack: ['Back to settings', '返回设置'],
