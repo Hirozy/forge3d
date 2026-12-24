@@ -83,6 +83,50 @@ fn server_is_an_alias_and_cli_errors_are_readable_by_default() {
 }
 
 #[test]
+fn completions_work_without_a_library_or_valid_config() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let config = home.join(".config/forge3d/config.yaml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "root: [\n").unwrap();
+
+    for (command, shell, marker) in [
+        ("completion", "bash", "COMPREPLY"),
+        ("completion", "zsh", "#compdef"),
+        ("completion", "fish", "complete -c"),
+        ("completion", "powershell", "Register-ArgumentCompleter"),
+        ("completion", "elvish", "arg-completer"),
+        ("completions", "zsh", "#compdef"),
+    ] {
+        let out = invoke(home, &[command, shell]);
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{command} {shell}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let script = String::from_utf8(out.stdout).unwrap();
+        for name in [marker, "forge3d", "fork", "slicer"] {
+            assert!(script.contains(name), "{command} {shell} lacks {name}");
+        }
+    }
+    assert!(!home.join("Forge3D").exists());
+}
+
+#[test]
+fn invalid_completion_shell_lists_supported_shells() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let error = failure(home, &["completion", "unknown"]);
+    assert!(error.contains("unknown") && error.contains("zsh"));
+    let json = json_failure(
+        home,
+        &["completion", "unknown", "--json"],
+        "INVALID_ARGUMENT",
+    );
+    assert_eq!(json["message"], error.trim());
+}
+
+#[test]
 fn defaults_config_and_english_messages() {
     let temp = tempdir().unwrap();
     let home = temp.path();

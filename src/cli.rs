@@ -2,7 +2,8 @@ use crate::{
     AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, agent, import,
     mcp, scan, server,
 };
-use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
+use clap::{CommandFactory, Parser, Subcommand, ValueHint, error::ErrorKind};
+use clap_complete::aot::{Generator, Shell};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
@@ -21,13 +22,28 @@ The default working directory for serve and mcp is ~/Forge3D."
 )]
 struct Cli {
     /// Library directory (overrides ~/.config/forge3d/config.yaml and ~/Forge3D).
-    #[arg(long, global = true, value_name = "DIRECTORY")]
+    #[arg(long, global = true, value_name = "DIRECTORY", value_hint = ValueHint::DirPath)]
     root: Option<PathBuf>,
     /// Print compact JSON results and send errors to stderr as JSON.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Option<CliCommand>,
+}
+
+#[derive(Subcommand)]
+enum CliCommand {
+    #[command(flatten)]
+    Workspace(Box<Command>),
+    /// Print a shell completion script to stdout.
+    #[command(
+        alias = "completions",
+        after_help = "Example: forge3d completion zsh > _forge3d"
+    )]
+    Completion {
+        #[arg(value_enum)]
+        shell: Shell,
+    },
 }
 
 #[derive(Subcommand)]
@@ -125,7 +141,7 @@ enum ModelCommand {
         name: String,
         #[arg(long, default_value = "")]
         url: String,
-        #[arg(required = true, value_name = "ORIGINAL.3mf")]
+        #[arg(required = true, value_name = "ORIGINAL.3mf", value_hint = ValueHint::FilePath)]
         files: Vec<PathBuf>,
     },
 }
@@ -140,7 +156,7 @@ enum FileCommand {
         #[arg(long, value_name = "working/copy.3mf")]
         target: String,
         /// Action to perform after a successful copy.
-        #[arg(long, default_value = "none")]
+        #[arg(long, default_value = "none", value_parser = ["none", "open", "reveal"])]
         after: String,
         /// Slicer to use with --after open.
         #[arg(long, value_enum, default_value = "bambu")]
@@ -360,9 +376,18 @@ pub fn run() -> ExitCode {
 }
 
 fn execute(cli: Cli) -> Result<()> {
-    let Some(command) = cli.command else {
-        Cli::command().print_help()?;
-        return Ok(());
+    let command = match cli.command {
+        None => {
+            Cli::command().print_help()?;
+            return Ok(());
+        }
+        Some(CliCommand::Completion { shell }) => {
+            let mut cmd = Cli::command().bin_name("forge3d");
+            cmd.build();
+            shell.try_generate(&cmd, &mut io::stdout().lock())?;
+            return Ok(());
+        }
+        Some(CliCommand::Workspace(command)) => *command,
     };
     let root = resolve_root(cli.root)?;
     let json = cli.json;

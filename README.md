@@ -67,6 +67,21 @@ CLI help, prompts, and errors are always in English. Model names, filenames, and
 
 By default the CLI prints errors and suggestions as plain text on stderr. For scripts, pass `--json` to receive errors as JSON on stderr, including argument errors. A failed command exits with a nonzero status.
 
+## Shell completion
+
+With `forge3d` on your `PATH`, run the line for your shell to enable Tab completion in the current session. To load it on startup, add the same line to the indicated file.
+
+| Shell | Command | Startup file |
+| --- | --- | --- |
+| Zsh | `source <(forge3d completion zsh)` | `~/.zshrc`, after `compinit` |
+| Bash | `source <(forge3d completion bash)` | `~/.bashrc` |
+| Fish | `forge3d completion fish \| source` | `~/.config/fish/config.fish` |
+| PowerShell | `forge3d completion powershell \| Out-String \| Invoke-Expression` | `$PROFILE` |
+
+If Zsh reports that `compdef` is missing, run `autoload -Uz compinit && compinit` before sourcing the script. Try typing `forge3d file fo` and pressing Tab to complete `fork`.
+
+`forge3d completion <shell>` (also `completions`) prints a script generated from the CLI definitions. It also supports `elvish`. Generation works without a model library. If you save the script to a file, regenerate it after upgrading Forge3D.
+
 ## Edit a working copy
 
 To add a model to an empty library, build the index, select **Import model**, enter a name, and choose one or more local 3MF files. Forge3D assigns the next number and copies the originals into the new model's `originals/` directory. Search existing models by name, number, author, or tag, and filter by category or favorites.

@@ -67,6 +67,21 @@ orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
 
 默认情况下，CLI 将错误和建议以纯文本写入标准错误输出（stderr）。脚本可加上 `--json`，从 stderr 读取 JSON 格式的错误，包括参数解析错误。命令失败时返回非零退出码。
 
+## Shell 自动补全
+
+确保 `forge3d` 在 `PATH` 中，执行对应命令即可在当前终端启用 Tab 补全。要在每次启动时自动加载，将同一条命令加入对应的配置文件。
+
+| Shell | 启用命令 | 配置文件 |
+| --- | --- | --- |
+| Zsh | `source <(forge3d completion zsh)` | `~/.zshrc`，放在 `compinit` 之后 |
+| Bash | `source <(forge3d completion bash)` | `~/.bashrc` |
+| Fish | `forge3d completion fish \| source` | `~/.config/fish/config.fish` |
+| PowerShell | `forge3d completion powershell \| Out-String \| Invoke-Expression` | `$PROFILE` |
+
+如果 Zsh 提示找不到 `compdef`，请先运行 `autoload -Uz compinit && compinit`，再加载补全脚本。输入 `forge3d file fo` 后按 Tab，即可补全为 `forge3d file fork`。
+
+`forge3d completion <shell>`（也可用 `completions`）从 CLI 命令定义生成脚本，还支持 `elvish`。生成脚本无需模型库。如果将脚本保存到文件，升级 Forge3D 后请重新生成。
+
 ## 从原件开始编辑
 
 空库建好索引后，选择「导入模型」，填写模型名称并选取一个或多个本机 3MF 文件。Forge3D 分配下一个编号，将原件复制到新模型的 `originals/` 目录。已有模型可按名称、编号、作者或标签搜索，也可按分类和收藏筛选。
