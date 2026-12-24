@@ -13,6 +13,9 @@ use std::io;
 use std::path::Path;
 use uuid::Uuid;
 
+mod trash;
+pub(crate) use trash::{TrashRequest, trash};
+
 pub(crate) fn check_url(value: &str) -> Result<()> {
     if value.is_empty()
         || (value.contains("://")
@@ -69,7 +72,7 @@ struct ActionFile<'a> {
     entry: &'a FileEntry,
     file: File,
     // Keep the checked parent pinned until the copy or handoff is complete.
-    _parent: Directory,
+    parent: Directory,
 }
 
 fn action_file<'a>(dir: &Directory, m: &'a Model, path: &str) -> Result<ActionFile<'a>> {
@@ -110,7 +113,7 @@ fn action_file<'a>(dir: &Directory, m: &'a Model, path: &str) -> Result<ActionFi
     Ok(ActionFile {
         entry: m.find(path)?,
         file,
-        _parent: parent,
+        parent,
     })
 }
 

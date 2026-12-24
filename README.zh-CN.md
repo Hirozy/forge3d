@@ -77,6 +77,14 @@ orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
 
 无论选择哪款切片软件，Forge3D 都只会用它打开工作副本。图库的「打开推荐」默认使用 Bambu Studio。Forge3D 不修改原件的系统权限。通过 Finder 或文件资源管理器自行打开原件后仍可覆盖它。**Fork 只复制已经保存到磁盘的内容。** 覆盖工作文件前若要保留旧版，请先创建副本。程序没有自动快照或回滚功能。
 
+## 删除工作文件
+
+先在切片软件中关闭工程。在模型详情页点击工作文件名或旁边的「…」，选择「删除工作文件」。核对相对路径后，在 macOS 上点击「移到废纸篓」，在 Windows 上点击「移到回收站」。只能删除 `working/` 或旧版 `X2D/` 目录中的 `.3mf` 文件。原始文件、附件和其他副本都保留。
+
+如果该文件是推荐文件或指定封面，Forge3D 会清除相应设置。从系统废纸篓或回收站还原文件后，需要重新设置。若文件在确认前发生变化，请重新打开文件信息并核对。
+
+macOS 需要系统工具 `/usr/bin/trash`。Windows 上的模型库须位于支持回收站的本地固定磁盘。系统回收失败时，Forge3D 会提示错误，不会改为永久删除。
+
 ## 向已有模型追加原始文件
 
 作者发布新版或补充零件后，打开模型详情页，在「原始文件」区点击「追加原始文件」。选择或拖入一个或多个 `.3mf` 文件，再点击「追加」。单个文件最大 1 GiB。
@@ -158,6 +166,7 @@ args = ["mcp"]
 | 搜索、查看详情 | `search_models`、`get_model` | `GET /models?query=034`、`GET /models/{n}` |
 | 编辑、设置推荐 | `update_model`、`set_preferred_file` | `PATCH /models/{n}` |
 | 创建副本 | `fork_file` | `POST /models/{n}/fork` |
+| 将工作文件移到系统废纸篓或回收站 | — | `POST /models/{n}/trash` |
 | 打开、定位 | `open_file`、`reveal_file` | `POST /models/{n}/open`、`POST /models/{n}/reveal` |
 | 重建索引 | — | `POST /scan`，传 `{"rebuild":true}` |
 | 导入本机工程 | — | `POST /models/import`，使用 `multipart/form-data` 提交 `name`、`files` 和可选的 `url` |
@@ -166,7 +175,9 @@ args = ["mcp"]
 | 下载附件 | — | `GET /models/{n}/download?path=assets/print.mp4` |
 | 查看图片和视频 | — | `GET /models/{n}/image`、`GET /models/{n}/video` |
 
-通过 HTTP 导入工程、上传附件、更新模型或创建副本前，须先建立索引。下载附件、查看图片或视频时，查询参数 `path` 使用模型内的相对路径。图片还需指定 `kind`，可选 `cover`（封面）、`plate`（打印盘）、`picture`（作者展示图）或 `asset`（图片附件）。用 `plate` 参数指定盘号或从 1 开始的展示图序号。
+通过 HTTP 导入工程、上传附件、更新模型、创建副本或删除工作文件前，须先建立索引。下载附件、查看图片或视频时，查询参数 `path` 使用模型内的相对路径。图片还需指定 `kind`，可选 `cover`（封面）、`plate`（打印盘）、`picture`（作者展示图）或 `asset`（图片附件）。用 `plate` 参数指定盘号或从 1 开始的展示图序号。
+
+调用 `/trash` 时，将文件的 `path`、`modified`、`size` 和模型的 `revision` 放入 JSON 请求体。收到 `FILE_CHANGED` 或 `METADATA_CONFLICT` 时，重新读取详情并请用户确认。成功响应中若有警告，说明文件已移走，请按提示处理，避免重复提交。
 
 更新模型信息或推荐文件时，传回详情中的 `revision`。遇到 `METADATA_CONFLICT` 时，重新读取详情并合并修改。
 

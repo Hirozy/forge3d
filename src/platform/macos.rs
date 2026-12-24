@@ -1,9 +1,44 @@
 use crate::{AppError, Result, Slicer, actions::Launch, cli::slicer_path};
 use std::{
     io,
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
 };
+
+// Resolve the basename from the checked directory, even if another process
+// swaps the path to its parent after confirmation. Never fall back to unlink.
+fn trash_command(path: &Path, parent: &super::fs::Directory) -> io::Result<Command> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = parent.try_clone()?;
+    let mut command = Command::new("/usr/bin/trash");
+    command
+        .arg("-s")
+        .arg(Path::new(".").join(name))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: the child only calls the async-signal-safe fchdir syscall.
+    // The cloned directory descriptor stays alive until exec.
+    unsafe {
+        command.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into));
+    }
+    Ok(command)
+}
+
+pub(crate) fn trash(path: &Path, parent: &super::fs::Directory) -> Result<()> {
+    if trash_command(path, parent)?
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return Ok(());
+    }
+    Err(AppError::new(
+        "TRASH_FAILED",
+        "Could not move the file to Trash. Check permissions and make sure /usr/bin/trash is available.",
+        "无法将文件移到废纸篓，请检查文件权限和系统工具 /usr/bin/trash 是否可用。",
+    ))
+}
 
 // macOS Launch Services locates each slicer by name unless the user has
 // selected a specific .app bundle. No shell sees either path.
@@ -92,6 +127,16 @@ pub(crate) fn launch(path: &Path, action: Launch) -> Result<()> {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn trash_passes_one_relative_filename_even_with_leading_dash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = super::super::fs::open_root(tmp.path()).unwrap();
+        let path = tmp.path().join("-s 配色 + 1.3mf");
+        let cmd = trash_command(&path, &parent).unwrap();
+        assert_eq!(cmd.get_program(), "/usr/bin/trash");
+        assert!(cmd.get_args().eq(["-s", "./-s 配色 + 1.3mf"]));
+    }
 
     #[test]
     fn open_and_finder_arguments() {

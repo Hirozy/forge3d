@@ -77,6 +77,14 @@ Click a project thumbnail to browse its plate previews. When a project includes 
 
 Forge3D sends only working copies to either slicer. The gallery's **Open preferred** shortcut uses Bambu Studio. File permissions stay unchanged, so you can still overwrite an original if you open it directly from Finder or File Explorer. **Fork copies only what you have saved to disk.** To keep the current version, fork it before overwriting the working copy. Forge3D has no automatic snapshots or rollback.
 
+## Delete a working file
+
+Close the project in your slicer first. On the model page, click the working filename or its **…** button, then choose **Delete working file**. Check the relative path and confirm **Move to Trash** on macOS or **Move to Recycle Bin** on Windows. Only `.3mf` files in `working/` or the legacy `X2D/` folder qualify. Originals, attachments, and other copies stay in place.
+
+If the file supplied the model cover or was the preferred file, Forge3D clears that setting. Restoring the file from the system trash does not restore those settings. If the file changes before confirmation, reopen its details and check it again.
+
+macOS requires `/usr/bin/trash`. On Windows the library must be on a local fixed drive with a working Recycle Bin. If recycling fails, Forge3D reports the error and never retries with permanent deletion.
+
 ## Add originals to an existing model
 
 When a designer publishes an update or a separate part, open the model and select **Add originals** under **Original files**. Choose or drop one or more `.3mf` files, then select **Add**. Each file can be up to 1 GiB.
@@ -158,6 +166,7 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 | Search or get details | `search_models`, `get_model` | `GET /models?query=034`, `GET /models/{n}` |
 | Edit metadata or set a preferred file | `update_model`, `set_preferred_file` | `PATCH /models/{n}` |
 | Fork a project | `fork_file` | `POST /models/{n}/fork` |
+| Move a working file to the system trash | — | `POST /models/{n}/trash` |
 | Open or reveal a file | `open_file`, `reveal_file` | `POST /models/{n}/open`, `POST /models/{n}/reveal` |
 | Rebuild the index | — | `POST /scan` with `{"rebuild":true}` |
 | Import local projects | — | `POST /models/import` with `multipart/form-data` fields `name`, `files`, and optional `url` |
@@ -166,7 +175,9 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 | Download an attachment | — | `GET /models/{n}/download?path=assets/print.mp4` |
 | View images or videos | — | `GET /models/{n}/image`, `GET /models/{n}/video` |
 
-Build the index before using HTTP to import projects, upload attachments, edit metadata, or fork a project. For downloads and media requests, set the `path` query parameter to a file path relative to the model directory. For images, also set `kind` to `cover`, `plate`, `picture` (designer photo), or `asset` (image attachment). Use the `plate` parameter for the plate number or the 1-based designer photo number.
+Build the index before using HTTP to import projects, upload attachments, edit metadata, fork a project, or delete a working file. For downloads and media requests, set the `path` query parameter to a file path relative to the model directory. For images, also set `kind` to `cover`, `plate`, `picture` (designer photo), or `asset` (image attachment). Use the `plate` parameter for the plate number or the 1-based designer photo number.
+
+For `/trash`, send the file's `path`, `modified`, and `size` together with the model's `revision` as JSON. If the server returns `FILE_CHANGED` or `METADATA_CONFLICT`, fetch the details again and ask the user to confirm the new values. A successful response with warnings means the file has already moved. Check the warnings before taking further action.
 
 To update metadata or change the preferred file, include the `revision` returned by the model details request. If you receive `METADATA_CONFLICT`, reload the details and merge your changes.
 

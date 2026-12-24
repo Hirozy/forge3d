@@ -1302,6 +1302,29 @@ dt {
   width: 17px;
   height: 17px;
 }
+.trash-option {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  color: #b6342b;
+}
+.trash-option button:not(:disabled):hover {
+  background: #fff3f1;
+}
+#trash-target bdi {
+  white-space: pre-wrap;
+}
+#trash-note p + p {
+  margin-top: 6px;
+  color: var(--text);
+}
+.trash-actions .primary {
+  background: #bf3c31;
+  box-shadow: none;
+}
+.trash-actions .primary:not(:disabled):hover {
+  background: #a82c24;
+}
 .viewer {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1726,7 +1749,8 @@ dt {
   .slicer-actions .outline {
     flex: 1;
   }
-  .retry-actions button {
+  .retry-actions button,
+  .trash-actions button {
     width: 100%;
   }
 }

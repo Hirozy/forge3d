@@ -214,6 +214,7 @@ export type Panel =
   | 'created'
   | 'view'
   | 'info'
+  | 'trash'
   | ''
 export const panel = ref<Panel>('')
 export const subject = shallowRef<Model>()

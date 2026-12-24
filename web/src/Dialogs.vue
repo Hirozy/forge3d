@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Star,
   Image,
+  Trash2,
 } from 'lucide-vue-next'
 import {
   panel,
@@ -66,6 +67,7 @@ const titles = computed(() => ({
   fork: t('dialogForkTitle'),
   view: base(f?.path || ''),
   info: t('dialogFileTitle'),
+  trash: t('deleteWorking'),
   created: t('dialogCopyCreated'),
   '': '',
 }))
@@ -76,7 +78,9 @@ const libraryStats = computed(() =>
   ].join(' · '),
 )
 const dismiss = () => {
-  if (!busy.value) close()
+  if (busy.value) return
+  if (panel.value === 'trash') show('info', m, f)
+  else close()
 }
 onMounted(() => dialog.value?.showModal())
 onUnmounted(() => dialog.value?.close())
@@ -199,6 +203,21 @@ function fork() {
 function setField(changes: Partial<Model>) {
   writable(() => run(() => patch(m, changes)), m)
 }
+function trashWorking() {
+  if (panel.value !== 'trash' || f.group !== 'working' || m.read_only) return
+  run(async () => {
+    // Submit the exact file and metadata versions shown at confirmation.
+    const result = await api<{ ok: true; warnings?: string[] }>(endpoint(m) + '/trash', {
+      path: f.path,
+      revision: m.revision,
+      modified: f.modified,
+      size: f.size,
+    })
+    await refresh()
+    close()
+    notify([t('trashed', { name: base(f.path) }), ...(result.warnings ?? [])].join(' · '))
+  })
+}
 </script>
 
 <template>
@@ -206,6 +225,7 @@ function setField(changes: Partial<Model>) {
     ref="dialog"
     :class="{ wide: panel === 'view' }"
     aria-labelledby="dialog-title"
+    :aria-describedby="panel === 'trash' ? 'trash-target trash-note' : undefined"
     :aria-busy="busy"
     @cancel.prevent="dismiss"
     @click.self="dismiss"
@@ -436,7 +456,52 @@ function setField(changes: Partial<Model>) {
           <button v-if="project(f) && f.plates?.length" @click="show('view', m, f)">
             <Image />{{ t('dialogViewPlates') }}
           </button>
+          <div v-if="f.group === 'working'" class="trash-option">
+            <button
+              type="button"
+              data-testid="trash-working"
+              :disabled="busy || m.read_only"
+              :title="m.read_only ? t('readOnly') : undefined"
+              @click="writable(() => show('trash', m, f), m)"
+            >
+              <Trash2 />{{ t('deleteWorking') }}
+            </button>
+          </div>
         </div>
+      </template>
+      <template v-else-if="panel === 'trash' && f.group === 'working'">
+        <div class="inset" id="trash-target">
+          <strong
+            ><bdi>{{ f.path }}</bdi></strong
+          >
+          <p>{{ size(f.size) }} · {{ date(f.modified) }}</p>
+        </div>
+        <div id="trash-note">
+          <p>{{ t('trashHint') }}</p>
+          <p v-if="m.preferred === f.path">{{ t('trashPreferred') }}</p>
+          <p v-if="m.cover === f.path">{{ t('trashCover') }}</p>
+        </div>
+        <footer class="trash-actions">
+          <button
+            type="button"
+            class="outline"
+            data-testid="cancel-trash"
+            autofocus
+            :disabled="busy"
+            @click="dismiss"
+          >
+            {{ t('cancel') }}
+          </button>
+          <button
+            type="button"
+            class="primary"
+            data-testid="confirm-trash"
+            :disabled="busy"
+            @click="trashWorking"
+          >
+            <Trash2 :size="16" />{{ t('moveToTrash') }}
+          </button>
+        </footer>
       </template>
       <Viewer v-else-if="panel === 'view'" :m :f />
     </div>

@@ -15,6 +15,16 @@ export const messages = {
   revealFile: windows
     ? ['Show in File Explorer', '在文件资源管理器中显示']
     : ['Show in Finder', '在 Finder 中显示'],
+  moveToTrash: windows ? ['Move to Recycle Bin', '移到回收站'] : ['Move to Trash', '移到废纸篓'],
+  trashHint: windows
+    ? [
+        'This working file will go to the Recycle Bin. Originals and other copies will stay unchanged.',
+        '此工作文件将移到系统回收站，原始文件和其他副本不受影响。',
+      ]
+    : [
+        'This working file will go to the Trash. Originals and other copies will stay unchanged.',
+        '此工作文件将移到系统废纸篓，原始文件和其他副本不受影响。',
+      ],
   openIn: ['Open in {slicer}', '用 {slicer} 打开'],
   author: ['Author', '作者'],
   category: ['Category', '分类'],
@@ -139,6 +149,9 @@ export const messages = {
   incomplete: ['The scan was incomplete. Check the library warnings.', '扫描不完整，请检查模型库中的警告。'],
   indexed: ['Library index created', '已建立模型库索引'],
   saved: ['Saved', '已保存'],
+  trashed: windows
+    ? ['Moved {name} to the Recycle Bin', '已将 {name} 移到回收站']
+    : ['Moved {name} to the Trash', '已将 {name} 移到废纸篓'],
   opened: ['Sent to {slicer}', '已交给 {slicer} 打开'],
   revealed: windows
     ? ['Shown in File Explorer', '已在文件资源管理器中显示']

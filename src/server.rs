@@ -189,6 +189,7 @@ fn router(api: Shared) -> Router {
         .route("/api/v1/models/{number}/open", post(launch))
         .route("/api/v1/models/{number}/reveal", post(launch))
         .route("/api/v1/models/{number}/fork", post(fork))
+        .route("/api/v1/models/{number}/trash", post(trash))
         .route(
             "/api/v1/models/import",
             post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
@@ -258,8 +259,8 @@ impl IntoResponse for AppError {
             "FORBIDDEN" => StatusCode::FORBIDDEN,
             "FILE_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
             "INDEX_REQUIRED" | "AMBIGUOUS" | "TARGET_EXISTS" | "METADATA_CONFLICT"
-            | "NO_PREFERRED_FILE" => StatusCode::CONFLICT,
-            "IO_ERROR" => StatusCode::INTERNAL_SERVER_ERROR,
+            | "NO_PREFERRED_FILE" | "FILE_CHANGED" => StatusCode::CONFLICT,
+            "IO_ERROR" | "TRASH_FAILED" => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         };
         // The request middleware chooses a language after handler completion.
@@ -455,6 +456,27 @@ async fn fork(
     })
     .await?;
     Ok(Json(result.localized(zh)).into_response())
+}
+
+async fn trash(
+    State(api): State<Shared>,
+    Path(number): Path<String>,
+    Extension(Language(zh)): Extension<Language>,
+    request: Request,
+) -> Result<Response> {
+    api.writable()?;
+    let args: actions::TrashRequest = parse(request).await?;
+    let warnings = blocking(move || {
+        let warnings = actions::trash(&api.root, &number, args)?;
+        api.invalidate();
+        Ok(warnings)
+    })
+    .await?;
+    let warnings: Vec<_> = warnings
+        .into_iter()
+        .map(|w| w.localized(zh).message)
+        .collect();
+    Ok(Json(serde_json::json!({"ok": true, "warnings": warnings})).into_response())
 }
 
 #[derive(Deserialize, Default)]
@@ -960,6 +982,61 @@ pub(crate) mod tests {
     }
 
     const WRITE: &[(&str, &str)] = &[("x-forge3d", "1"), ("origin", "http://127.0.0.1:7331")];
+
+    #[tokio::test]
+    async fn trash_requires_local_write_index_and_current_working_file() {
+        let (tmp, data) = fixture();
+        let app = app(&tmp);
+        let dir = tmp.path().join("034.暴风");
+        let working = dir.join("working/copy.3mf");
+        fs::create_dir(dir.join("working")).unwrap();
+        fs::write(&working, &data).unwrap();
+        let model = details(tmp.path(), "034").unwrap();
+        let file = model.find("working/copy.3mf").unwrap();
+        let payload = serde_json::json!({
+            "path": file.path, "modified": file.modified,
+            "size": file.size, "revision": model.revision
+        });
+        let route = "/models/034/trash";
+        assert_eq!(
+            request(&app, "POST", route, payload.to_string(), &[])
+                .await
+                .0,
+            403
+        );
+        assert_eq!(
+            request(&app, "POST", route, payload.to_string(), WRITE)
+                .await
+                .0,
+            409
+        );
+        assert_eq!(request(&app, "POST", "/scan", "", WRITE).await.0, 200);
+        assert_eq!(
+            request(&app, "POST", route, r#"{"path":"working/copy.3mf"}"#, WRITE)
+                .await
+                .0,
+            400
+        );
+        let mut original = payload.clone();
+        original["path"] = "A+B.3mf".into();
+        assert_eq!(
+            request(&app, "POST", route, original.to_string(), WRITE)
+                .await
+                .0,
+            400
+        );
+
+        fs::write(&working, b"external edit").unwrap();
+        let mut headers = WRITE.to_vec();
+        headers.push(("accept-language", "zh-CN"));
+        let (status, _, body) = request(&app, "POST", route, payload.to_string(), &headers).await;
+        assert_eq!(status, 409);
+        let error: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["code"], "FILE_CHANGED");
+        assert!(error["message"].as_str().unwrap().contains("工作文件"));
+        assert_eq!(fs::read(&working).unwrap(), b"external edit");
+        assert_eq!(fs::read(dir.join("A+B.3mf")).unwrap(), data);
+    }
 
     #[tokio::test]
     async fn preview_and_boundaries() {

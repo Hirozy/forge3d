@@ -1,7 +1,7 @@
 // Run after building the embedded UI and binary: node web/smoke.mjs [screenshot-dir]
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -139,6 +139,10 @@ async function checkLanguages(page, url) {
   await settings.waitFor({ state: 'hidden' })
   await checkLayout(page, 'gallery-en')
   await ui('model-002').click()
+  await page.locator('.filename').click()
+  await page.getByRole('button', { name: 'Delete working file' }).click()
+  await page.getByRole('heading', { name: 'Build library index' }).waitFor()
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Add originals' }).click()
   await page.getByRole('heading', { name: 'Build library index' }).waitFor()
   await assert.rejects(access(join(root, '002.Scraper', 'originals')), { code: 'ENOENT' })
@@ -314,6 +318,50 @@ async function checkOriginals(page, bytes) {
   await checkLayout(page, 'originals')
 }
 
+async function checkTrash(page, preferred, saveAs) {
+  const ui = (id) => page.getByTestId(id)
+  const filename = (name) => page.locator('.filename').filter({ hasText: name })
+  const path = 'working/' + saveAs + '.3mf'
+  const bytes = await readFile(join(model, path))
+  const route = '**/api/v1/models/034/trash'
+  const requests = []
+  // Keep smoke tests out of the user's system trash. Move just the fixture
+  // on retry so the real library refresh sees the change on disk.
+  await page.route(route, async (r) => {
+    requests.push(r.request().postDataJSON())
+    if (requests.length === 1) {
+      return r.fulfill({ status: 500, json: { code: 'TRASH_FAILED', message: '测试回收失败' } })
+    }
+    await rename(join(model, path), join(scratch, 'recycled.3mf'))
+    return r.fulfill({ json: { ok: true, warnings: [] } })
+  })
+  await filename(preferred).click()
+  await ui('trash-working').click()
+  await page.locator('#trash-note').filter({ hasText: '将自动清除推荐文件设置' }).waitFor()
+  assert(await ui('cancel-trash').evaluate((e) => document.activeElement === e))
+  await checkLayout(page, 'trash')
+  await ui('cancel-trash').click()
+  await ui('trash-working').waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(requests.length, 0)
+  await filename(saveAs).click()
+  await ui('trash-working').click()
+  await page.locator('#trash-target').filter({ hasText: path }).waitFor()
+  await ui('confirm-trash').click()
+  await page.getByRole('alert').filter({ hasText: '测试回收失败' }).waitFor()
+  assert.deepEqual(await readFile(join(model, path)), bytes)
+  await ui('confirm-trash').click()
+  await filename(saveAs).waitFor({ state: 'hidden' })
+  await filename(preferred).locator('.accent').waitFor()
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[0], requests[1])
+  assert.equal(requests[0].path, path)
+  assert.equal(requests[0].size, bytes.length)
+  assert(requests[0].modified && requests[0].revision)
+  assert.deepEqual(await readFile(join(scratch, 'recycled.3mf')), bytes)
+  await page.unroute(route)
+}
+
 async function exercise(page, url) {
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
@@ -332,6 +380,10 @@ async function exercise(page, url) {
   assert.equal(await ui('open-orca').count(), 0)
   assert.equal(await ui('open-bambu').count(), 0)
   await checkLayout(page, 'detail')
+  await page.locator('.filename').click()
+  await page.getByRole('dialog').waitFor()
+  assert.equal(await ui('trash-working').count(), 0)
+  await page.keyboard.press('Escape')
   await ui('fork').click()
   await ui('confirm-index').waitFor()
   await assert.rejects(access(db), { code: 'ENOENT' })
@@ -385,6 +437,8 @@ async function exercise(page, url) {
   await page.getByRole('dialog').getByRole('button', { name: '用 OrcaSlicer 打开' }).waitFor()
   await button('设为推荐文件').click()
   await page.locator('.filename .accent').waitFor()
+  await checkTrash(page, name, saveAs)
+  assert.deepEqual(await readFile(original), initial)
   await button('编辑信息').click()
   await page.getByLabel('分类', { exact: true }).fill('道具')
   await page.getByLabel('标签', { exact: true }).fill('雷神，配色')
@@ -556,7 +610,7 @@ try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
         await exercise(page, url)
         console.log(
-          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, retry, refresh, edits, favorites, import, add originals, attachments, video, downloads, desktop and mobile layouts',
+          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, trash, retry, refresh, edits, favorites, import, add originals, attachments, video, downloads, desktop and mobile layouts',
         )
       } finally {
         await browser.close()
