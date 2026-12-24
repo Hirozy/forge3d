@@ -166,17 +166,7 @@ export async function run(work: () => Promise<void>) {
   }
 }
 
-export type Panel =
-  | 'index'
-  | 'settings'
-  | 'org'
-  | 'edit'
-  | 'import'
-  | 'fork'
-  | 'created'
-  | 'view'
-  | 'info'
-  | ''
+export type Panel = 'index' | 'settings' | 'edit' | 'import' | 'fork' | 'created' | 'view' | 'info' | ''
 export const panel = ref<Panel>('')
 export const subject = shallowRef<Model>()
 export const file = shallowRef<Entry>()

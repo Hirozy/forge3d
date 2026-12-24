@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   Database,
   RefreshCw,
-  FileInput,
   Star,
   Image,
 } from 'lucide-vue-next'
@@ -55,7 +54,6 @@ const f = file.value!
 const titles = computed(() => ({
   index: t('dialogIndexTitle'),
   settings: t('settings'),
-  org: t('dialogOrgTitle'),
   import: t('importModel'),
   edit: t('dialogEditTitle'),
   fork: t('dialogForkTitle'),
@@ -130,30 +128,6 @@ function importFiles() {
   })
 }
 
-interface OrgReport {
-  added?: string[]
-  skipped?: string[]
-  conflicts?: string[]
-}
-const org = ref<OrgReport>()
-function importOrg(preview: boolean) {
-  run(async () => {
-    const data = await api<OrgReport>('/import-org', { dry_run: preview })
-    if (preview) {
-      org.value = data
-      return
-    }
-    close()
-    await refresh()
-    const summary = t('dialogOrgResult', { count: data.added?.length || 0 })
-    notify(
-      data.conflicts?.length
-        ? t('dialogOrgResultWithConflicts', { summary, count: data.conflicts.length })
-        : summary,
-    )
-  })
-}
-if (panel.value === 'org') onMounted(() => importOrg(true))
 function rebuild() {
   run(async () => {
     await refresh('rebuild')
@@ -247,40 +221,10 @@ function setField(changes: Partial<Model>) {
           <p>{{ library.indexed ? t('dialogIndexed') : t('previewOnly') }} · {{ libraryStats }}</p>
         </div>
         <p>{{ t('dialogRefreshInfo') }}</p>
-        <div class="setting">
-          <button class="outline" @click="library.indexed ? rebuild() : show('index')" :disabled="busy">
-            <RefreshCw :size="16" />{{ library.indexed ? t('dialogRebuild') : t('createIndex') }}
-          </button>
-          <button class="outline" :disabled="busy" @click="writable(() => show('org'))">
-            <FileInput :size="16" />{{ t('dialogOrgTitle') }}
-          </button>
-        </div>
+        <button class="outline" @click="library.indexed ? rebuild() : show('index')" :disabled="busy">
+          <RefreshCw :size="16" />{{ library.indexed ? t('dialogRebuild') : t('createIndex') }}
+        </button>
         <p class="dim">Forge3D 0.1 · {{ t('dialogLocal') }}</p>
-      </template>
-      <template v-else-if="panel === 'org'">
-        <p>
-          {{ t('dialogOrgDescription') }}
-        </p>
-        <template v-if="org">
-          <details
-            v-for="[label, items] of [
-              ['dialogOrgAdded', org.added],
-              ['dialogOrgSkipped', org.skipped],
-              ['dialogOrgConflicts', org.conflicts],
-            ] as const"
-            :key="label"
-            :open="label === 'dialogOrgConflicts' && !!items?.length"
-          >
-            <summary>{{ t(label) }} · {{ items?.length || 0 }}</summary>
-            <p v-for="item of items" :key="item">{{ item }}</p>
-          </details>
-        </template>
-        <footer>
-          <button class="outline" @click="dismiss">{{ t('cancel') }}</button
-          ><button class="primary" :disabled="busy || !org?.added?.length" @click="importOrg(false)">
-            {{ t('dialogConfirmImport') }}
-          </button>
-        </footer>
       </template>
       <form v-else-if="panel === 'import'" @submit.prevent="importFiles">
         <label class="dropzone" @dragover.prevent @drop.prevent="choose($event.dataTransfer?.files || null)">

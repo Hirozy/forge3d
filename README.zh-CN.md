@@ -77,7 +77,7 @@ CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用�
 | 模型目录及其子目录（包括 `assets/`）中的图片和视频 | 附件 |
 | `model.yaml` | 按需保存人工信息、推荐文件和 Fork 来源 |
 
-备份时保留整个模型目录及库根目录中的 `3D打印模型列表.org`。程序只读 Org 清单。`library import-org` 先预览，添加 `--apply` 后才把清单中的名称和来源链接补到各模型的 YAML 文件中。已有字段即使手动清空也会保留。SQLite 索引可以通过 `library rebuild` 重建。
+备份时保留每个模型的完整目录，包括 `model.yaml`。Forge3D 从该文件读取模型名称和来源链接。未设置名称时，程序使用去掉编号前缀的目录名。运行 `library rebuild` 可重建 SQLite 索引。
 
 ## 接入 MCP 和 HTTP API
 
@@ -99,11 +99,10 @@ args = ["mcp"]
 | 创建副本 | `fork_file` | `POST /models/{n}/fork` |
 | 打开、定位 | `open_file`、`reveal_file` | `POST /models/{n}/open`、`POST /models/{n}/reveal` |
 | 重建索引 | — | `POST /scan`，传 `{"rebuild":true}` |
-| 导入清单 | — | `POST /import-org`，默认预览，传 `{"dry_run":false}` 写入 |
 | 导入本机工程 | — | `POST /models/import`，使用 `multipart/form-data` 提交 `name`、`files` 和可选的 `url` |
 | 查看图片和视频 | — | `GET /models/{n}/image`、`GET /models/{n}/video` |
 
-通过 HTTP 导入文件、写入清单信息、更新模型或创建副本前，须先建立索引。查看图片或视频时，查询参数 `path` 使用模型内的相对路径。图片还需指定 `kind`，可选 `cover`（封面）、`plate`（打印盘）、`picture`（作者展示图）或 `asset`（图片附件）。用 `plate` 参数指定盘号或从 1 开始的展示图序号。
+通过 HTTP 导入文件、更新模型或创建副本前，须先建立索引。查看图片或视频时，查询参数 `path` 使用模型内的相对路径。图片还需指定 `kind`，可选 `cover`（封面）、`plate`（打印盘）、`picture`（作者展示图）或 `asset`（图片附件）。用 `plate` 参数指定盘号或从 1 开始的展示图序号。
 
 更新模型信息或推荐文件时，传回详情中的 `revision`。遇到 `METADATA_CONFLICT` 时，重新读取详情并合并修改。
 

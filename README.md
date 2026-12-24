@@ -77,7 +77,7 @@ Each model occupies a directory directly under the library root. Its name starts
 | Images and videos anywhere in the model directory, including `assets/` | Attachments |
 | `model.yaml` | User metadata, the preferred file, and fork origins, saved as needed |
 
-Back up entire model directories and the optional `3D打印模型列表.org` file at the library root. Forge3D treats the Org file as read-only. Run `library import-org` to preview the import, then add `--apply` to fill in missing model names and source links in YAML. Existing fields stay intact, including values you explicitly cleared. Run `library rebuild` to regenerate the SQLite index.
+Back up each model directory, including its `model.yaml`. Forge3D reads the model name and source URL from this file. If the name is missing, it uses the directory name without the numeric prefix. Run `library rebuild` to regenerate the SQLite index.
 
 ## Connect via MCP or HTTP
 
@@ -99,11 +99,10 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 | Fork a project | `fork_file` | `POST /models/{n}/fork` |
 | Open or reveal a file | `open_file`, `reveal_file` | `POST /models/{n}/open`, `POST /models/{n}/reveal` |
 | Rebuild the index | — | `POST /scan` with `{"rebuild":true}` |
-| Import the Org list | — | `POST /import-org` previews by default. Send `{"dry_run":false}` to apply changes. |
 | Import local projects | — | `POST /models/import` with `multipart/form-data` fields `name`, `files`, and optional `url` |
 | View images or videos | — | `GET /models/{n}/image`, `GET /models/{n}/video` |
 
-Build the index before using HTTP to import files, apply an Org import, edit metadata, or fork a project. For media requests, set the `path` query parameter to a file path relative to the model directory. For images, also set `kind` to `cover`, `plate`, `picture` (designer photo), or `asset` (image attachment). Use the `plate` parameter for the plate number or the 1-based designer photo number.
+Build the index before using HTTP to import files, edit metadata, or fork a project. For media requests, set the `path` query parameter to a file path relative to the model directory. For images, also set `kind` to `cover`, `plate`, `picture` (designer photo), or `asset` (image attachment). Use the `plate` parameter for the plate number or the 1-based designer photo number.
 
 To update metadata or change the preferred file, include the `revision` returned by the model details request. If you receive `METADATA_CONFLICT`, reload the details and merge your changes.
 

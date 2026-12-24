@@ -295,20 +295,6 @@ pub struct ForkRequest {
     pub after: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct OrgReport {
-    pub added: Vec<String>,
-    pub skipped: Vec<String>,
-    pub conflicts: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct OrgEntry {
-    pub name: String,
-    pub url: String,
-    pub conflict: bool,
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(default)]
 pub struct SearchInput {

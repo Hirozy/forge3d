@@ -1,9 +1,8 @@
-use crate::actions::{Document, check_url, model_dir, refresh_model};
-use crate::index::indexed;
+use crate::actions::{Document, check_url, refresh_model};
 use crate::lock::{copy_checked, lock_library, publish_new, valid_relative};
-use crate::metadata::{child_dir, open_dir, read_org, yaml_revision};
+use crate::metadata::{child_dir, open_dir, yaml_revision};
 use crate::scan::scan;
-use crate::{AppError, Library, Model, OrgEntry, OrgReport, Result};
+use crate::{AppError, Library, Model, Result};
 use std::fs::{self, File};
 use std::io::Seek;
 use std::os::unix::fs::OpenOptionsExt;
@@ -125,63 +124,6 @@ pub fn import_model(root: &Path, name: &str, link: &str, paths: &[PathBuf]) -> R
     refresh_model(root, &m.number)
 }
 
-pub fn import_org(root: &Path, dry_run: bool) -> Result<OrgReport> {
-    let _lock = if dry_run {
-        None
-    } else {
-        Some(lock_library(root)?)
-    };
-    let rows = read_org(root)?;
-    let lib = scan(root, false)?;
-    let mut report = OrgReport::default();
-    for (number, row) in rows {
-        if row.conflict {
-            report.conflicts.push(number);
-            continue;
-        }
-        let result = match lib.find(&number) {
-            Ok(m) => apply_org(root, m, row, dry_run),
-            Err(e) if e.code == "NOT_FOUND" => Ok(false),
-            Err(e) => Err(e),
-        };
-        match result {
-            Ok(true) => report.added.push(number),
-            Ok(false) => report.skipped.push(number),
-            Err(_) => report.conflicts.push(number),
-        }
-    }
-    if !dry_run && !report.added.is_empty() {
-        scan(root, indexed(root)).map_err(|e| {
-            AppError::new(
-                "REFRESH_FAILED",
-                format!("The Org list was merged. Refresh the index. {e}"),
-                format!("清单已合并，索引待刷新。{}", e.zh_message),
-            )
-        })?;
-    }
-    Ok(report)
-}
-
-fn apply_org(root: &Path, m: &Model, row: OrgEntry, dry_run: bool) -> Result<bool> {
-    let dir = model_dir(root, m)?;
-    let mut doc = Document::read(&dir, m)?;
-    let mut changed = false;
-    for (field, value) in [("name", row.name), ("url", row.url)] {
-        if value.is_empty() || doc.fields.contains_key(field) {
-            continue;
-        }
-        if field == "url" {
-            check_url(&value)?;
-        }
-        doc.fields.insert(field.into(), value.into());
-        changed = true;
-    }
-    if changed && !dry_run {
-        doc.save(&dir, m)?;
-    }
-    Ok(changed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,41 +134,27 @@ mod tests {
     use crate::{Patch, details};
 
     #[test]
-    fn merge_and_org() {
+    fn edit_imported_model_metadata() {
         let (tmp, dir) = fixture();
         let root = tmp.path();
-        let yaml = dir.join("model.yaml");
-        let before = "# 保留备注\nname: 自定名称\nfavorite: true\ncustom: [one, two]\n";
-        fs::write(&yaml, before).unwrap();
         let link = "https://example.org/source?q=one+two#profileId-3";
-        let table = format!(
-            "| 034 | 清单名 | {link} |\n| 035 | 不在目录 |  |\n| 036 | 重复 |  |\n| 036 | 重复 2 |  |\n"
-        );
-        let org = root.join("3D打印模型列表.org");
-        fs::write(&org, &table).unwrap();
-        for preview in [true, false] {
-            let report = import_org(root, preview).unwrap();
-            assert_eq!(report.added, ["034"]);
-            assert_eq!(report.skipped, ["035"]);
-            assert_eq!(report.conflicts, ["036"]);
-            if preview {
-                assert_eq!(fs::read_to_string(&yaml).unwrap(), before);
-            }
-        }
-        assert!(import_org(root, false).unwrap().added.is_empty());
-        assert_eq!(fs::read_to_string(org).unwrap(), table);
+        let imported = import_model(root, "自定名称", link, &[dir.join(ORIGINAL)]).unwrap();
+        let yaml = root.join(&imported.dir).join("model.yaml");
+        let extra = "# 保留备注\nfavorite: true\ncustom: [one, two]\n";
         let raw = fs::read_to_string(&yaml).unwrap();
-        assert!(raw.contains(link) && raw.contains(before), "{raw}");
-        let m = details(root, "034").unwrap();
+        fs::write(&yaml, format!("{raw}{extra}")).unwrap();
+        let m = details(root, &imported.number).unwrap();
+        assert_eq!(m.url, link);
+        let cover = format!("originals/{ORIGINAL}");
         let tags = vec!["影视道具".to_owned(), "PLA".to_owned()];
         let updated = update(
             root,
-            "034",
+            &imported.number,
             Patch {
                 revision: m.revision,
                 url: Some("".into()),
                 tags: Some(tags.clone()),
-                cover: Some(ORIGINAL.into()),
+                cover: Some(cover.clone()),
                 ..Default::default()
             },
         )
@@ -234,13 +162,14 @@ mod tests {
         assert_eq!(updated.id, m.id);
         assert_eq!(updated.url, "");
         assert_eq!(updated.tags, tags);
-        assert!(updated.favorite && updated.cover == ORIGINAL);
-        assert!(import_org(root, false).unwrap().added.is_empty());
+        assert!(updated.favorite && updated.cover == cover);
+        assert_eq!(updated.name, "自定名称");
+        assert!(fs::read_to_string(&yaml).unwrap().contains(extra));
         let invalid = "schema_version: 9999\n";
         fs::write(&yaml, invalid).unwrap();
         let err = update(
             root,
-            "034",
+            &imported.number,
             Patch {
                 revision: yaml_revision(Some(invalid.as_bytes())),
                 favorite: Some(false),
@@ -290,6 +219,6 @@ mod tests {
             );
         }
         assert_eq!(fs::read(path).unwrap(), content);
-        assert!(!indexed(root));
+        assert!(!crate::index::indexed(root));
     }
 }

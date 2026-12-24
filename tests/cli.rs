@@ -78,11 +78,7 @@ fn defaults_config_and_english_messages() {
         &["model", "prefer", "034", "--revision", "abc"],
         "INVALID_ARGUMENT",
     );
-    failure(
-        home,
-        &["library", "import-org", "--dry-run", "--apply"],
-        "INVALID_ARGUMENT",
-    );
+    failure(home, &["library", "import-org"], "INVALID_ARGUMENT");
 
     fs::write(&config, "root: [\n").unwrap();
     let err = failure(home, &["model", "list"], "INVALID_CONFIG");

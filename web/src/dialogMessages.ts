@@ -1,6 +1,5 @@
 export const dialogMessages = {
   dialogIndexTitle: ['Build library index', '建立模型库索引'],
-  dialogOrgTitle: ['Import Org list', '导入 Org 清单'],
   dialogEditTitle: ['Edit details', '编辑模型信息'],
   dialogForkTitle: ['Create a working copy', '创建工作副本'],
   dialogFileTitle: ['File details', '文件信息'],
@@ -23,22 +22,6 @@ export const dialogMessages = {
   ],
   dialogRebuild: ['Rebuild index', '重建索引'],
   dialogLocal: ['Running locally', '本机运行'],
-  dialogOrgDescription: [
-    'Fill in missing names and source links in each model’s model.yaml from the Org list. Existing fields and the original list stay unchanged.',
-    '从「3D打印模型列表.org」补充缺少的名称和链接，写入各模型的 model.yaml。保留已有字段，原清单保持不变。',
-  ],
-  dialogOrgAdded: ['To import', '新增'],
-  dialogOrgSkipped: ['Skipped', '跳过'],
-  dialogOrgConflicts: ['Conflicts', '冲突'],
-  dialogConfirmImport: ['Confirm import', '确认导入'],
-  dialogOrgResult: [
-    'Imported details for {count} model | Imported details for {count} models',
-    '已导入 {count} 个模型的清单信息',
-  ],
-  dialogOrgResultWithConflicts: [
-    '{summary} · {count} conflict | {summary} · {count} conflicts',
-    '{summary}，有 {count} 项冲突',
-  ],
   dialogSelected: [
     '{count} original selected. Click to change | {count} originals selected. Click to change',
     '已选择 {count} 个原件，点击重选',

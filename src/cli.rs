@@ -37,7 +37,7 @@ enum Command {
     },
     /// Run the MCP server over stdio.
     Mcp,
-    /// Scan the library, rebuild its index or import an Org list.
+    /// Scan the library or rebuild its index.
     #[command(subcommand)]
     Library(LibraryCommand),
     /// List, inspect, edit or import models.
@@ -58,14 +58,6 @@ enum LibraryCommand {
     },
     /// Rebuild the index from disk.
     Rebuild,
-    /// Preview missing model names and source links from the Org list.
-    ImportOrg {
-        /// Write missing fields to model.yaml.
-        #[arg(long, conflicts_with = "dry_run")]
-        apply: bool,
-        #[arg(long)]
-        dry_run: bool,
-    },
 }
 
 #[derive(Subcommand)]
@@ -286,9 +278,6 @@ pub fn run() -> Result<()> {
         Command::Library(cmd) => match cmd {
             LibraryCommand::Scan { dry_run } => summary(&scan::scan(&root, !dry_run)?, json),
             LibraryCommand::Rebuild => summary(&scan::rebuild(&root)?, json),
-            LibraryCommand::ImportOrg { apply, .. } => {
-                output(&import::import_org(&root, !apply)?, json)
-            }
         },
         Command::Model(cmd) => match cmd {
             ModelCommand::List(q) => summary(&crate::search(&root, q)?, json),

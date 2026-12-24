@@ -1,9 +1,9 @@
 use crate::metadata::{self, scalar};
-use crate::{AppError, FileEntry, Library, Model, OrgEntry, Result, image, index};
+use crate::{AppError, FileEntry, Library, Model, Result, image, index};
 use chrono::{DateTime, Local, SecondsFormat, TimeZone};
 use rustix::fs::{self, AtFlags, Dir, FileType, Stat};
 use serde_yaml::{Mapping, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -222,28 +222,12 @@ fn read_doc(dir: &File, m: &mut Model) -> Mapping {
     }
 }
 
-fn merge_metadata(m: &mut Model, doc: &Mapping, org: &BTreeMap<String, OrgEntry>) {
+fn merge_metadata(m: &mut Model, doc: &Mapping) {
     if let Some(id) = doc.get("id").map(scalar).filter(|s| !s.is_empty()) {
         m.id = id
     }
     if let Some(number) = doc.get("number") {
         m.number = scalar(number)
-    }
-    if let Some(row) = org.get(&m.number) {
-        if row.conflict {
-            m.warn(
-                format!(
-                    "Duplicate model number {} in the Org list. Ignored these entries.",
-                    m.number
-                ),
-                format!("Org 中编号 {} 重复，已忽略清单内容", m.number),
-            );
-        } else {
-            if !row.name.is_empty() {
-                m.name.clone_from(&row.name)
-            }
-            m.url.clone_from(&row.url);
-        }
     }
     if let Some(name) = doc.get("name") {
         m.name = scalar(name)
@@ -338,14 +322,6 @@ fn scan_library(root: &Path, persist: bool, rebuild: bool) -> Result<Library> {
         }
     }
     let mut complete = true;
-    let org = metadata::read_org(&root).unwrap_or_else(|err| {
-        complete = false;
-        lib.warn(
-            format!("Could not read the Org list. {err}"),
-            format!("清单读取失败，{}", err.zh_message),
-        );
-        BTreeMap::new()
-    });
     let (mut ids, mut numbers) = (HashMap::new(), HashMap::new());
     for name in list(&dir)? {
         let Some((number, display)) = model_name(&name) else {
@@ -366,7 +342,7 @@ fn scan_library(root: &Path, persist: bool, rebuild: bool) -> Result<Library> {
             let model = metadata::child_dir(&dir, &name)?;
             let doc = read_doc(&model, &mut m);
             let files = walk(&model, "", &mut m, cache, &mut complete);
-            merge_metadata(&mut m, &doc, &org);
+            merge_metadata(&mut m, &doc);
             files
         };
         if let Err(err) = load() {
@@ -532,9 +508,9 @@ mod tests {
         assert_eq!(lib.models.len(), 1);
         let m = lib.find("034").unwrap();
         assert_eq!(m.dir, dir);
-        assert_eq!(m.name, "新名称");
+        assert_eq!(m.name, "暴风战斧");
         assert_eq!(m.author, "Florisator");
-        assert_eq!(m.url, url);
+        assert!(m.url.is_empty());
         assert_eq!(m.revision, "missing");
         assert_eq!(m.files.len(), files.len());
         for (name, group) in files {
@@ -579,18 +555,15 @@ mod tests {
         let root = tmp.path();
         let file = "018.火箭/working/A.3mf";
         let yaml = "018.火箭/model.yaml";
-        put(
-            root,
-            "3D打印模型列表.org",
-            "|018|清单名|[[https://example.org/path?arg#profileId-12][source]]|\n",
-        );
+        put(root, "3D打印模型列表.org", [0xff, 0xfe]);
         put(root, file, project(&[2]));
         put(
             root,
             yaml,
             r#"schema_version: 1
 id: fixed
-url: null
+name: 阿尔忒弥斯
+url: "https://example.org/path?x=+ab&y=2#profileId-12"
 author: ""
 tags: [玩具, PETG]
 favorite: true
@@ -605,8 +578,10 @@ files:
         assert!(lib.indexed && index::indexed(root));
         let m = lib.find("018").unwrap();
         assert_eq!(m.id, "fixed");
-        assert!(m.url.is_empty() && m.author.is_empty() && m.favorite);
-        assert_eq!(m.name, "清单名");
+        assert!(lib.warnings.is_empty());
+        assert!(m.author.is_empty() && m.favorite);
+        assert_eq!(m.name, "阿尔忒弥斯");
+        assert_eq!(m.url, "https://example.org/path?x=+ab&y=2#profileId-12");
         assert_eq!(m.files[0].forked_from, "原始.3mf");
         assert_eq!(m.warnings.len(), 1);
         assert!(m.warnings[0].contains("Missing cover file"));
@@ -637,12 +612,21 @@ files:
             serde_json::to_value(fresh).unwrap()
         );
 
+        put(root, yaml, "url: null\n");
+        let cleared = scan(root, false).unwrap();
+        let m = cleared.find("018").unwrap();
+        assert_eq!(m.name, "火箭");
+        assert!(m.url.is_empty());
+        assert_eq!(m.author, "Florisator");
+
         put(root, yaml, "schema_version: 99\n");
         let invalid = scan(root, false).unwrap();
         let m = invalid.find("018").unwrap();
         assert!(m.read_only && m.warnings[0].contains("Unsupported schema_version"));
         assert_eq!(m.files.len(), 1);
-        assert_eq!(m.url, "https://example.org/path?arg#profileId-12");
+        assert_eq!(m.name, "火箭");
+        assert!(m.url.is_empty());
+        assert_eq!(m.author, "Florisator");
         assert!(m.clone().localized(true).warnings[0].contains("不支持的 schema_version"));
     }
 

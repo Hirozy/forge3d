@@ -1,8 +1,7 @@
-use crate::{AppError, OrgEntry, Result};
+use crate::{AppError, Result};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -73,10 +72,6 @@ pub fn open_relative(root: &Path, rel: &str) -> io::Result<File> {
     child_file(&open_dir(root, parents)?, file)
 }
 
-pub fn metadata_bytes(dir: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
-    read_metadata(&open_dir(dir, "")?, name, limit)
-}
-
 pub fn read_metadata(dir: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
     let file = match child_file(dir, name) {
         Ok(file) => file,
@@ -112,49 +107,6 @@ pub fn yaml_revision(data: Option<&[u8]>) -> String {
 
 pub fn valid_number(number: &str) -> bool {
     number.len() >= 3 && number.bytes().all(|v| v.is_ascii_digit())
-}
-
-pub fn read_org(root: &Path) -> Result<BTreeMap<String, OrgEntry>> {
-    let mut rows = BTreeMap::new();
-    let Some(data) = metadata_bytes(root, "3D打印模型列表.org", 16 << 20)? else {
-        return Ok(rows);
-    };
-    let text = std::str::from_utf8(&data).map_err(|_| {
-        AppError::new(
-            "IO_ERROR",
-            "The Org list is not UTF-8.",
-            "Org 清单不是 UTF-8 编码",
-        )
-    })?;
-    for line in text.lines() {
-        let Some(columns) = line.trim().strip_prefix('|') else {
-            continue;
-        };
-        let mut columns = columns.split('|').map(str::trim);
-        let (Some(number), Some(name), Some(link)) =
-            (columns.next(), columns.next(), columns.next())
-        else {
-            continue;
-        };
-        if !valid_number(number) {
-            continue;
-        }
-        let url = link
-            .strip_prefix("[[")
-            .and_then(|v| v.strip_suffix("]]"))
-            .and_then(|v| v.split("][").next())
-            .unwrap_or(link);
-        let conflict = rows.contains_key(number);
-        rows.insert(
-            number.to_owned(),
-            OrgEntry {
-                name: name.to_owned(),
-                url: url.to_owned(),
-                conflict,
-            },
-        );
-    }
-    Ok(rows)
 }
 
 // Keep the whole mapping for roundtripping unknown fields. Presence is
@@ -265,16 +217,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let path = dir.path().join("model.yaml");
+        let handle = open_dir(dir.path(), "").unwrap();
         assert_eq!(yaml_revision(None), "missing");
         assert_ne!(yaml_revision(Some(&[])), yaml_revision(None));
-        assert!(
-            metadata_bytes(dir.path(), "model.yaml", 100)
-                .unwrap()
-                .is_none()
-        );
+        assert!(read_metadata(&handle, "model.yaml", 100).unwrap().is_none());
         std::fs::write(other.path().join("source"), "name: test").unwrap();
         symlink(other.path().join("source"), &path).unwrap();
-        assert!(metadata_bytes(dir.path(), "model.yaml", 100).is_err());
+        assert!(read_metadata(&handle, "model.yaml", 100).is_err());
         symlink(other.path(), dir.path().join("linked")).unwrap();
         for bad in [
             "../x",

@@ -182,7 +182,6 @@ fn router(api: Shared) -> Router {
             post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
         .route("/api/v1/scan", post(rescan))
-        .route("/api/v1/import-org", post(import_org))
         .fallback(get(static_asset))
         .layer(middleware::from_fn_with_state(api.clone(), guard))
         .with_state(api)
@@ -409,29 +408,6 @@ async fn rescan(
     })
     .await?;
     Ok(Json(lib.localized(zh)).into_response())
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ImportOrgRequest {
-    dry_run: Option<bool>,
-}
-
-async fn import_org(State(api): State<Shared>, request: Request) -> Result<Response> {
-    let args: ImportOrgRequest = parse(request).await?;
-    let dry = args.dry_run.unwrap_or(true);
-    let report = blocking(move || {
-        if !dry {
-            api.writable()?
-        }
-        let report = import::import_org(&api.root, dry)?;
-        if !dry {
-            api.invalidate()
-        }
-        Ok(report)
-    })
-    .await?;
-    Ok(Json(report).into_response())
 }
 
 async fn update(
@@ -868,6 +844,10 @@ pub(crate) mod tests {
     async fn preview_and_boundaries() {
         let (tmp, _) = fixture();
         let app = app(&tmp);
+        assert!(matches!(
+            request(&app, "POST", "/import-org", "{}", WRITE).await.0,
+            404 | 405
+        ));
         for (route, status) in [
             ("/models?query=%E6%9A%B4%E9%A3%8E", 200),
             ("/models/034", 200),

@@ -68,8 +68,7 @@ button:disabled {
   opacity: 0.55;
 }
 button:focus-visible,
-a:focus-visible,
-summary:focus-visible {
+a:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -131,7 +130,6 @@ nav a,
 .dialog-title,
 .path,
 footer,
-.setting,
 .actions button,
 .suffix,
 .fork-source {
@@ -1017,12 +1015,9 @@ code {
   font-size: 13px;
   color: #354051;
 }
-footer,
-.setting {
+footer {
   gap: 10px;
   flex-wrap: wrap;
-}
-footer {
   justify-content: flex-end;
   padding-top: 4px;
 }
@@ -1175,9 +1170,6 @@ label.dropzone {
   font-size: 13px;
   max-height: 130px;
   overflow: auto;
-}
-summary {
-  cursor: pointer;
 }
 dl {
   display: grid;

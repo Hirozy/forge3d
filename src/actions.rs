@@ -30,7 +30,7 @@ pub(crate) fn check_url(value: &str) -> Result<()> {
     }
 }
 
-pub(crate) fn model_dir(root: &Path, m: &Model) -> Result<File> {
+fn model_dir(root: &Path, m: &Model) -> Result<File> {
     open_dir(root, &m.dir).map_err(|_| {
         AppError::new(
             "INVALID_PATH",
@@ -361,7 +361,7 @@ fn edit_value(value: &Value) -> Result<yaml_edit::YamlNode> {
 }
 
 impl Document {
-    pub fn read(dir: &File, m: &Model) -> Result<Self> {
+    fn read(dir: &File, m: &Model) -> Result<Self> {
         ensure_writable(m)?;
         let original = check_revision(dir, m)?;
         let fields = original

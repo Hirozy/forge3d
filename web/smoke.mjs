@@ -48,13 +48,10 @@ async function fixture() {
   await writeFile(join(pkg, 'Metadata', 'plate_1.png'), pixel)
   await mkdir(model, { recursive: true })
   execFileSync('/usr/bin/zip', ['-q', '-r', '-X', original, '.'], { cwd: pkg })
-  const second = join(root, '002.刮刀')
+  const second = join(root, '002.Scraper')
   await mkdir(second)
   await copyFile(original, join(second, 'Scraper.3mf'))
-  await writeFile(
-    join(root, '3D打印模型列表.org'),
-    '| 002 | 刮刀 |  |\n| 034 | 暴风战斧 | https://example.org/item#profileId-3 |\n',
-  )
+  await writeFile(join(second, 'model.yaml'), 'name: 刮刀\nurl: https://example.com/item#profileId-3\n')
 }
 
 // Discover the ephemeral port from this process only. Never attach to an
@@ -126,6 +123,13 @@ async function checkLanguages(page, url) {
   assert.match(await page.locator('.summary').innerText(), /2 models · 2 projects/)
   await ui('model-034').getByText('1 original', { exact: true }).waitFor()
   await ui('model-034').getByText('0 working files', { exact: true }).waitFor()
+  await ui('model-002').getByText('刮刀', { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Library settings' }).click()
+  const settings = page.getByRole('dialog', { name: 'Library settings' })
+  await settings.getByRole('button', { name: 'Build index' }).waitFor()
+  assert.equal(await settings.getByRole('button', { name: /Import Org/i }).count(), 0)
+  await settings.getByRole('button', { name: 'Close' }).click()
+  await settings.waitFor({ state: 'hidden' })
   await checkLayout(page, 'gallery-en')
   await ui('search').fill('暴风')
   await page.getByRole('button', { name: 'Filters' }).click()
@@ -215,6 +219,12 @@ async function exercise(page, url) {
   await ui('model-034').waitFor()
   await button('打开推荐').waitFor()
   await page.getByRole('link', { name: '模型库', exact: true }).first().click()
+  await button('模型库设置').click()
+  const settings = page.getByRole('dialog', { name: '模型库设置' })
+  await settings.getByRole('button', { name: '重建索引' }).waitFor()
+  assert.equal(await settings.getByRole('button', { name: /导入\s*Org/i }).count(), 0)
+  await settings.getByRole('button', { name: '关闭' }).click()
+  await settings.waitFor({ state: 'hidden' })
   await button('导入模型').click()
   await page.locator('dialog input[type=file]').setInputFiles(original)
   await page.getByLabel('模型名称').fill('本机导入')
