@@ -84,6 +84,26 @@ fn invalid_path() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "Invalid path component")
 }
 
+// Keep dotfiles out of model paths. Project setup needs just these two
+// fixed names, with the same no-follow checks as ordinary files.
+pub fn codex_dir(parent: &Directory) -> io::Result<Directory> {
+    open_child_dir(parent, ".codex")
+}
+
+pub fn mcp_config(parent: &Directory) -> io::Result<std::fs::File> {
+    open_child_file(parent, ".mcp.json")
+}
+
+pub fn child_dir(parent: &Directory, name: &str) -> io::Result<Directory> {
+    check_name(name)?;
+    open_child_dir(parent, name)
+}
+
+pub fn child_file(parent: &Directory, name: &str) -> io::Result<std::fs::File> {
+    check_name(name)?;
+    open_child_file(parent, name)
+}
+
 pub fn list(dir: &Directory) -> io::Result<Vec<String>> {
     let mut entries = read_names(dir)?;
     entries.retain(|name| valid_component(name));

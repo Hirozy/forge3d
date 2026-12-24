@@ -1,4 +1,5 @@
 mod actions;
+mod agent;
 mod cli;
 mod image;
 mod import;

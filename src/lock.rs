@@ -87,6 +87,11 @@ pub fn ensure_folder(parent: &Directory, name: &str) -> Result<Directory> {
     })
 }
 
+pub fn create_codex_dir(parent: &Directory) -> Result<Directory> {
+    os::create_dir(parent, ".codex")?;
+    Ok(crate::platform::fs::codex_dir(parent)?)
+}
+
 pub fn exists(dir: &Directory, name: &str) -> io::Result<bool> {
     if !valid_component(name) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -107,6 +112,10 @@ pub fn publish_new(dir: &Directory, stage: &str, name: &str) -> Result<()> {
             "文件名无效",
         ));
     }
+    rename_new(dir, stage, name)
+}
+
+fn rename_new(dir: &Directory, stage: &str, name: &str) -> Result<()> {
     match os::rename(dir, stage, name, false) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(AppError::new(
@@ -181,7 +190,7 @@ impl Drop for PendingFile {
 pub fn publish(
     dir: &Directory,
     name: &str,
-    mut src: impl Read,
+    src: impl Read,
     replace: bool,
     validate: impl FnOnce(u64) -> Result<()>,
 ) -> Result<()> {
@@ -192,6 +201,36 @@ pub fn publish(
             "目标文件无效",
         ));
     }
+    write_atomic(dir, name, src, replace, validate)
+}
+
+pub fn publish_agent_file(
+    dir: &Directory,
+    name: &str,
+    data: &[u8],
+    replace: bool,
+    validate: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if !matches!(
+        name,
+        "AGENTS.md" | "CLAUDE.md" | "config.toml" | ".mcp.json"
+    ) {
+        return Err(AppError::new(
+            "INVALID_PATH",
+            "Invalid agent file.",
+            "Agent 配置文件名无效。",
+        ));
+    }
+    write_atomic(dir, name, data, replace, |_| validate())
+}
+
+fn write_atomic(
+    dir: &Directory,
+    name: &str,
+    mut src: impl Read,
+    replace: bool,
+    validate: impl FnOnce(u64) -> Result<()>,
+) -> Result<()> {
     let tmp = format!(".forge3d-{}.tmp", Uuid::new_v4());
     let mut file = os::create_temp(dir, &tmp)?;
     let result = (|| {
@@ -203,7 +242,7 @@ pub fn publish(
             os::rename(dir, &tmp, name, true)?;
             Ok(())
         } else {
-            publish_new(dir, &tmp, name)
+            rename_new(dir, &tmp, name)
         }
     })();
     if result.is_err() {

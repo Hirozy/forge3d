@@ -8,6 +8,7 @@ import {
   ExternalLink,
   CheckCircle2,
   Database,
+  Bot,
   RefreshCw,
   Star,
   Image,
@@ -52,6 +53,7 @@ import { recall, remember } from './preferences'
 import Viewer from './Viewer.vue'
 import Preview from './Preview.vue'
 import FileUpload from './FileUpload.vue'
+import AgentSetup from './AgentSetup.vue'
 
 const emit = defineEmits<{ visit: [model: Model] }>()
 const dialog = ref<HTMLDialogElement>()
@@ -61,6 +63,7 @@ const f = file.value!
 const titles = computed(() => ({
   index: t('dialogIndexTitle'),
   settings: t('settings'),
+  agent: t('agentInit'),
   import: t('importModel'),
   assets: t('addAttachments'),
   originals: t('addOriginals'),
@@ -82,6 +85,7 @@ const libraryStats = computed(() =>
 const dismiss = () => {
   if (busy.value) return
   if (panel.value === 'trash' || panel.value === 'file-notes') show('info', m, f)
+  else if (panel.value === 'agent') show('settings')
   else close()
 }
 onMounted(() => dialog.value?.showModal())
@@ -277,8 +281,12 @@ function trashWorking() {
         <button class="outline" @click="library.indexed ? rebuild() : show('index')" :disabled="busy">
           <RefreshCw :size="16" />{{ library.indexed ? t('dialogRebuild') : t('createIndex') }}
         </button>
+        <button class="outline" data-testid="agent-init" :disabled="busy" @click="show('agent')">
+          <Bot :size="17" />{{ t('agentInit') }}
+        </button>
         <p class="dim">Forge3D 0.1 · {{ t('dialogLocal') }}</p>
       </template>
+      <AgentSetup v-else-if="panel === 'agent'" @back="dismiss" />
       <form v-else-if="panel === 'import'" @submit.prevent="importFiles">
         <label class="dropzone" @dragover.prevent @drop.prevent="choose($event.dataTransfer?.files || null)">
           <UploadCloud :size="28" /><strong aria-live="polite">{{

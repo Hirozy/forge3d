@@ -1,6 +1,6 @@
 use crate::{
-    AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, import, mcp, scan,
-    server,
+    AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, agent, import,
+    mcp, scan, server,
 };
 use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,9 @@ enum Command {
     },
     /// Run the MCP server over stdio.
     Mcp,
+    /// Configure Codex and Claude Code for this workspace.
+    #[command(subcommand)]
+    Agent(AgentCommand),
     /// Scan the library or rebuild its index.
     #[command(subcommand)]
     Library(LibraryCommand),
@@ -47,6 +50,16 @@ enum Command {
     /// Fork, annotate, open or locate project files.
     #[command(subcommand)]
     File(FileCommand),
+}
+
+#[derive(Subcommand)]
+enum AgentCommand {
+    /// Set up workspace instructions and the Forge3D MCP server.
+    Init {
+        /// Preview the workspace and planned file changes without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -164,7 +177,7 @@ struct Config {
     orca_slicer: Option<PathBuf>,
 }
 
-fn home() -> Result<PathBuf> {
+pub(crate) fn home() -> Result<PathBuf> {
     let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     env::var_os(variable)
         .filter(|s| !s.is_empty())
@@ -322,6 +335,14 @@ pub fn run() -> Result<()> {
     match command {
         Command::Serve { port } => serve(root, Some(port)),
         Command::Mcp => serve(root, None),
+        Command::Agent(AgentCommand::Init { dry_run }) => {
+            let report = if dry_run {
+                agent::preview(&root)?
+            } else {
+                agent::init(&root, None)?
+            };
+            output(&report, json)
+        }
         Command::Library(cmd) => match cmd {
             LibraryCommand::Scan { dry_run } => summary(&scan::scan(&root, !dry_run)?, json),
             LibraryCommand::Rebuild => summary(&scan::rebuild(&root)?, json),

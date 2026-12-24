@@ -135,6 +135,13 @@ async function checkLanguages(page, url) {
   const settings = page.getByRole('dialog', { name: 'Library settings' })
   await settings.getByRole('button', { name: 'Build index' }).waitFor()
   assert.equal(await settings.getByRole('button', { name: /Import Org/i }).count(), 0)
+  await settings.getByRole('button', { name: 'Set up agents' }).click()
+  await ui('confirm-agent-init').waitFor()
+  assert.equal(await ui('agent-files').locator('[data-status=create]').count(), 4)
+  await checkLayout(page, 'agent-preview-en')
+  await page.keyboard.press('Escape')
+  await settings.waitFor()
+  await assert.rejects(access(join(root, 'AGENTS.md')), { code: 'ENOENT' })
   await settings.getByRole('button', { name: 'Close' }).click()
   await settings.waitFor({ state: 'hidden' })
   await checkLayout(page, 'gallery-en')
@@ -412,6 +419,38 @@ async function checkTrash(page, preferred, saveAs) {
   await page.unroute(route)
 }
 
+async function checkAgentSetup(page) {
+  const ui = (id) => page.getByTestId(id)
+  const guide = join(root, 'AGENTS.md')
+  const config = join(root, '.mcp.json')
+  await ui('agent-init').click()
+  await ui('confirm-agent-init').waitFor()
+  await checkLayout(page, 'agent-preview')
+  // A concurrent edit must force a fresh preview before any file is written.
+  await writeFile(guide, '# Personal instructions\n')
+  await ui('confirm-agent-init').click()
+  await ui('retry-agent-preview').waitFor()
+  await assert.rejects(access(config), { code: 'ENOENT' })
+  await ui('retry-agent-preview').click()
+  await ui('agent-files').locator('[data-status=update]').filter({ hasText: 'AGENTS.md' }).waitFor()
+  await ui('confirm-agent-init').click()
+  await ui('agent-ready').waitFor()
+  await checkLayout(page, 'agent-ready')
+  const text = await readFile(guide, 'utf8')
+  assert(text.startsWith('# Personal instructions\n'))
+  assert(text.includes('set_file_notes') && !/\p{Script=Han}/u.test(text))
+  assert.equal((await readFile(join(root, 'CLAUDE.md'), 'utf8')).trim(), '@AGENTS.md')
+  const { forge3d } = JSON.parse(await readFile(config, 'utf8')).mcpServers
+  assert.deepEqual(forge3d.args, ['--root', root, 'mcp'])
+  assert.equal(forge3d.command, binary)
+  await ui('back-to-settings').click()
+  await ui('agent-init').click()
+  await ui('agent-ready').waitFor()
+  assert.equal(await ui('agent-files').locator('[data-status=unchanged]').count(), 4)
+  assert.equal(await ui('confirm-agent-init').count(), 0)
+  await ui('back-to-settings').click()
+}
+
 async function exercise(page, url) {
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
@@ -509,6 +548,7 @@ async function exercise(page, url) {
   const settings = page.getByRole('dialog', { name: '模型库设置' })
   await settings.getByRole('button', { name: '重建索引' }).waitFor()
   assert.equal(await settings.getByRole('button', { name: /导入\s*Org/i }).count(), 0)
+  await checkAgentSetup(page)
   await settings.getByRole('button', { name: '关闭' }).click()
   await settings.waitFor({ state: 'hidden' })
   await button('导入模型').click()
@@ -663,7 +703,7 @@ try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
         await exercise(page, url)
         console.log(
-          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, file notes, trash, retry, refresh, edits, favorites, import, add originals, attachments, video, downloads, desktop and mobile layouts',
+          'PASS · English and Chinese · agent setup, gallery, indexing, Fork, both slicers, file notes, trash, retry, refresh, edits, favorites, import, add originals, attachments, video, downloads, desktop and mobile layouts',
         )
       } finally {
         await browser.close()

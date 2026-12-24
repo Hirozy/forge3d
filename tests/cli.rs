@@ -113,6 +113,74 @@ fn defaults_config_and_english_messages() {
 }
 
 #[test]
+fn agent_config_in_forge3d_targets_the_nested_library() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let workspace = home.join("Forge3D");
+    let models = workspace.join("Models");
+    fs::create_dir_all(&models).unwrap();
+    fs::create_dir_all(home.join(".config/forge3d")).unwrap();
+    fs::write(
+        home.join(".config/forge3d/config.yaml"),
+        "root: ~/Forge3D/Models\n",
+    )
+    .unwrap();
+    let report = success(home, &["agent", "init"]);
+    assert_eq!(report["workspace"], workspace.to_str().unwrap());
+    assert!(workspace.join("AGENTS.md").exists());
+    assert!(!models.join("AGENTS.md").exists());
+    let config: Value =
+        serde_json::from_slice(&fs::read(workspace.join(".mcp.json")).unwrap()).unwrap();
+    let server = &config["mcpServers"]["forge3d"];
+    assert_eq!(server["command"], report["executable"]);
+    assert_eq!(server["args"], json!(["--root", models, "mcp"]));
+    assert!(!home.join(".codex/config.toml").exists());
+    failure(home, &["agent", "init", "--root", "."], "INVALID_PATH");
+}
+
+#[test]
+fn agent_init_previews_then_configures_only_the_selected_workspace() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let workspace = home.join("模型 库");
+    fs::create_dir(&workspace).unwrap();
+    let preview = success(
+        home,
+        &["agent", "init", "--root", "模型 库", "--dry-run", "--json"],
+    );
+    for key in ["workspace", "root"] {
+        assert_eq!(
+            fs::canonicalize(preview[key].as_str().unwrap()).unwrap(),
+            workspace.canonicalize().unwrap()
+        );
+    }
+    assert!(Path::new(preview["executable"].as_str().unwrap()).is_file());
+    assert!(fs::read_dir(&workspace).unwrap().next().is_none());
+    let paths = ["AGENTS.md", "CLAUDE.md", ".codex/config.toml", ".mcp.json"];
+    let check = |report: Value, expected: &str| {
+        let files = report["files"].as_array().unwrap();
+        assert_eq!(files.len(), paths.len());
+        for path in paths {
+            assert!(
+                files
+                    .iter()
+                    .any(|f| f["path"] == path && f["status"] == expected),
+                "{report}"
+            );
+        }
+    };
+    check(preview, "create");
+    let init = ["--root", "模型 库", "agent", "init", "--json"];
+    check(success(home, &init), "created");
+    check(success(home, &init), "unchanged");
+    for path in paths {
+        assert!(workspace.join(path).is_file());
+        assert!(!home.join(path).exists());
+    }
+    assert!(!workspace.join(".forge3d").exists());
+}
+
+#[test]
 fn import_fork_and_patch_with_explicit_clears() {
     let tmp = tempdir().unwrap();
     let home = tmp.path();

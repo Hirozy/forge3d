@@ -1,8 +1,8 @@
 //! Loopback-only HTTP service. The browser can select an indexed relative
 //! path but never passes a local source path to the import or media APIs.
 use crate::{
-    AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, details, image,
-    import, index, launch_result, scan,
+    AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, agent, details,
+    image, import, index, launch_result, scan,
     uploads::{self, Destination},
 };
 use axum::{
@@ -173,6 +173,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
 
 fn router(api: Shared) -> Router {
     Router::new()
+        .route("/api/v1/agent/init", get(preview_agent).post(init_agent))
         .route("/api/v1/models", get(models))
         .route("/api/v1/models/{number}", get(model).patch(update))
         .route("/api/v1/models/{number}/image", get(media))
@@ -260,7 +261,7 @@ impl IntoResponse for AppError {
             "FORBIDDEN" => StatusCode::FORBIDDEN,
             "FILE_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
             "INDEX_REQUIRED" | "AMBIGUOUS" | "TARGET_EXISTS" | "METADATA_CONFLICT"
-            | "NO_PREFERRED_FILE" | "FILE_CHANGED" => StatusCode::CONFLICT,
+            | "NO_PREFERRED_FILE" | "FILE_CHANGED" | "AGENT_CONFLICT" => StatusCode::CONFLICT,
             "IO_ERROR" | "TRASH_FAILED" => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         };
@@ -373,6 +374,27 @@ async fn parse<T: DeserializeOwned>(request: Request) -> Result<T> {
         .map_err(|_| invalid_request())?;
     serde_json::from_slice(if data.is_empty() { b"{}" } else { &data })
         .map_err(|_| invalid_request())
+}
+
+async fn preview_agent(State(api): State<Shared>) -> Result<Json<agent::Report>> {
+    blocking(move || agent::preview(&api.root)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentInitRequest {
+    revision: String,
+}
+
+async fn init_agent(State(api): State<Shared>, request: Request) -> Result<Json<agent::Report>> {
+    let args: AgentInitRequest = parse(request).await?;
+    if args.revision.is_empty() {
+        return Err(invalid_request());
+    }
+    // Agent setup only touches workspace configuration and needs no model index.
+    blocking(move || agent::init(&api.root, Some(&args.revision)))
+        .await
+        .map(Json)
 }
 
 async fn models(
@@ -1009,6 +1031,64 @@ pub(crate) mod tests {
     }
 
     const WRITE: &[(&str, &str)] = &[("x-forge3d", "1"), ("origin", "http://127.0.0.1:7331")];
+
+    #[tokio::test]
+    async fn agent_setup_requires_local_confirmation_of_the_current_preview() {
+        use serde_json::json;
+        let (tmp, data) = fixture();
+        let app = app(&tmp);
+        let route = "/agent/init";
+        let (status, _, body) = request(&app, "GET", route, "", &[]).await;
+        assert_eq!(status, 200);
+        let plan: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            fs::canonicalize(plan["workspace"].as_str().unwrap()).unwrap(),
+            tmp.path().canonicalize().unwrap()
+        );
+        let confirm = json!({"revision":plan["revision"]}).to_string();
+        let foreign = &[("origin", "https://example.com"), ("x-forge3d", "1")];
+        for headers in [&[][..], &foreign[..]] {
+            assert_eq!(
+                request(&app, "POST", route, confirm.clone(), headers)
+                    .await
+                    .0,
+                403
+            );
+        }
+        for invalid in [
+            json!({}),
+            json!({"revision":""}),
+            json!({"revision":plan["revision"],"root":"other"}),
+            json!({"revision":plan["revision"],"command":"other"}),
+        ] {
+            assert_eq!(
+                request(&app, "POST", route, invalid.to_string(), WRITE)
+                    .await
+                    .0,
+                400
+            );
+        }
+        assert!(!tmp.path().join("AGENTS.md").exists());
+        let (status, _, body) = request(&app, "POST", route, confirm.clone(), WRITE).await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let report: Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            report["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|file| file["status"] == "created")
+        );
+        assert!(tmp.path().join("AGENTS.md").is_file());
+        let (status, _, body) = request(&app, "POST", route, confirm, WRITE).await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["code"],
+            "AGENT_CONFLICT"
+        );
+        assert!(!index::indexed(tmp.path()));
+        assert_eq!(fs::read(tmp.path().join("034.暴风/A+B.3mf")).unwrap(), data);
+    }
 
     #[tokio::test]
     async fn file_notes_require_index_and_current_revision_and_can_be_cleared() {

@@ -208,6 +208,7 @@ export async function run(work: () => Promise<void>) {
 export type Panel =
   | 'index'
   | 'settings'
+  | 'agent'
   | 'edit'
   | 'import'
   | UploadKind

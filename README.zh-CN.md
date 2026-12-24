@@ -154,9 +154,29 @@ CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用�
 
 备份时保留每个模型的完整目录，包括 `model.yaml`。Forge3D 从该文件读取模型名称和来源链接。未设置名称时，程序使用去掉编号前缀的目录名。运行 `library rebuild` 可重建 SQLite 索引。
 
+## 初始化 Codex 和 Claude Code
+
+打开「模型库设置」→「初始化 Agent」，核对工作目录、模型库、程序路径和待修改的文件。点击「确认初始化」后才会写入。也可通过命令行先预览，再初始化。
+
+```sh
+./forge3d agent init --dry-run
+./forge3d agent init
+```
+
+在页面显示的工作目录里启动新会话，按客户端提示确认目录信任和 MCP 授权。模型库位于 `~/Forge3D/Models` 时，从 `~/Forge3D` 启动 Agent。其他模型库直接使用模型库目录。初始化无须先建索引，也不会修改模型文件。
+
+| 工作目录中的文件 | Forge3D 添加的内容 |
+| --- | --- |
+| `AGENTS.md` | 英文操作说明，涵盖查找模型、保护原件、创建工作副本和记录改动 |
+| `CLAUDE.md` | 通过 `@AGENTS.md` 引用同一份说明 |
+| `.codex/config.toml` | Codex 的项目级 `forge3d` MCP 服务配置 |
+| `.mcp.json` | Claude Code 的项目级 `forge3d` MCP 服务配置 |
+
+初始化会保留已有说明和其他 MCP 服务。遇到配置冲突时会跳过对应文件，例如已有的 `forge3d` 服务指向其他模型库。重复初始化不会改写内容相同的文件。两份配置都使用当前程序和模型库的绝对路径，移动后请核对并更新路径。
+
 ## 接入 MCP 和 HTTP API
 
-Codex 可通过标准输入输出启动 MCP 服务。将示例中的 `command` 换成可执行文件的绝对路径，再添加到本机 Codex 配置中。以下配置沿用本机的模型库设置。在 Windows 上可用单引号包裹路径，例如 `command = 'C:\Tools\forge3d.exe'`。
+如需手动配置，Codex 可通过标准输入输出启动 MCP 服务。将示例中的 `command` 换成可执行文件的绝对路径，再添加到本机 Codex 配置中。以下配置沿用本机的模型库设置。在 Windows 上可用单引号包裹路径，例如 `command = 'C:\Tools\forge3d.exe'`。
 
 ```toml
 [mcp_servers.forge3d]
@@ -168,6 +188,7 @@ args = ["mcp"]
 
 | 用途 | MCP 工具 | HTTP 接口 |
 | --- | --- | --- |
+| 预览或初始化 Agent | — | 先用 `GET /agent/init` 预览，再通过 `POST /agent/init` 仅提交预览返回的 `revision` |
 | 扫描或预览 | `scan_library` | `POST /scan`，预览传 `{"dry_run":true}` |
 | 搜索、查看详情 | `search_models`、`get_model` | `GET /models?query=034`、`GET /models/{n}` |
 | 编辑、设置推荐 | `update_model`、`set_preferred_file` | `PATCH /models/{n}` |

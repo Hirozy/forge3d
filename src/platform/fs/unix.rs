@@ -16,13 +16,11 @@ pub fn open_root(root: &Path) -> io::Result<Directory> {
     Ok(fs::open(root, DIR_FLAGS, Mode::empty())?.into())
 }
 
-pub fn child_dir(parent: &Directory, name: &str) -> io::Result<Directory> {
-    check_name(name)?;
+pub(super) fn open_child_dir(parent: &Directory, name: &str) -> io::Result<Directory> {
     Ok(fs::openat(parent, name, DIR_FLAGS, Mode::empty())?.into())
 }
 
-pub fn child_file(parent: &Directory, name: &str) -> io::Result<File> {
-    check_name(name)?;
+pub(super) fn open_child_file(parent: &Directory, name: &str) -> io::Result<File> {
     let stat = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err(io::Error::new(

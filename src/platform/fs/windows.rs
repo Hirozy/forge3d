@@ -102,13 +102,11 @@ pub fn open_root(root: &Path) -> io::Result<Directory> {
     Ok(current)
 }
 
-pub fn child_dir(parent: &Directory, name: &str) -> io::Result<Directory> {
-    check_name(name)?;
+pub(super) fn open_child_dir(parent: &Directory, name: &str) -> io::Result<Directory> {
     Directory::open(parent.path().join(name), Some(parent.clone()))
 }
 
-pub fn child_file(parent: &Directory, name: &str) -> io::Result<File> {
-    check_name(name)?;
+pub(super) fn open_child_file(parent: &Directory, name: &str) -> io::Result<File> {
     // Keep normal read/write/delete sharing so Bambu Studio can save a
     // replacement while a preview is being read from the previous handle.
     let file = OpenOptions::new()
@@ -195,7 +193,10 @@ mod tests {
         let moved = tmp.path().join("moved");
         fs::create_dir_all(parent.join("working")).unwrap();
         let dir = open_root(&parent).unwrap();
-        let child = child_dir(&dir, "working").unwrap().try_clone().unwrap();
+        let child = super::super::child_dir(&dir, "working")
+            .unwrap()
+            .try_clone()
+            .unwrap();
         drop(dir);
         assert!(fs::rename(&parent, &moved).is_err());
         drop(child);

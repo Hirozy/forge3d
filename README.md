@@ -154,9 +154,29 @@ Use forward slashes for paths inside a model, such as `working/Color test.3mf`, 
 
 Back up each model directory, including its `model.yaml`. Forge3D reads the model name and source URL from this file. If the name is missing, it uses the directory name without the numeric prefix. Run `library rebuild` to regenerate the SQLite index.
 
+## Set up Codex and Claude Code
+
+Open **Library settings → Set up agents**. Check the workspace, model library, executable and proposed file changes. Choose **Apply changes** to write the setup files. You can also preview and apply the same setup from the command line.
+
+```sh
+./forge3d agent init --dry-run
+./forge3d agent init
+```
+
+Start a new agent session in the displayed workspace and review any prompts to trust the directory or approve MCP. For a library at `~/Forge3D/Models`, start in `~/Forge3D`. Other libraries use the library directory itself. Setup works before indexing and leaves model files untouched.
+
+| Workspace file | What Forge3D adds |
+| --- | --- |
+| `AGENTS.md` | English instructions for finding models, protecting originals, creating copies and recording changes |
+| `CLAUDE.md` | An `@AGENTS.md` import so both clients share the same instructions |
+| `.codex/config.toml` | The project-level `forge3d` MCP server for Codex |
+| `.mcp.json` | The project-level `forge3d` MCP server for Claude Code |
+
+Setup preserves existing instructions and other MCP servers. It skips conflicts, including an existing `forge3d` server with different settings. Repeating setup leaves matching files unchanged. Both clients use absolute paths to the current executable and library. If you move either, review the paths in both configurations.
+
 ## Connect via MCP or HTTP
 
-Codex can launch the MCP server over standard input and output. Replace `command` with the absolute path to your binary and add this entry to your local Codex configuration. It uses your existing library settings. On Windows use a TOML literal string such as `command = 'C:\Tools\forge3d.exe'`.
+For manual setup, Codex can launch the MCP server over standard input and output. Replace `command` with the absolute path to your binary and add this entry to your local Codex configuration. It uses your existing library settings. On Windows use a TOML literal string such as `command = 'C:\Tools\forge3d.exe'`.
 
 ```toml
 [mcp_servers.forge3d]
@@ -168,6 +188,7 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 
 | Action | MCP tool | HTTP endpoint |
 | --- | --- | --- |
+| Preview or apply agent setup | — | `GET /agent/init`, then `POST /agent/init` with only the preview's `revision` |
 | Scan or preview | `scan_library` | `POST /scan` with `{"dry_run":true}` for a preview |
 | Search or get details | `search_models`, `get_model` | `GET /models?query=034`, `GET /models/{n}` |
 | Edit metadata or set a preferred file | `update_model`, `set_preferred_file` | `PATCH /models/{n}` |
