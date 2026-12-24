@@ -1,0 +1,96 @@
+# Forge3D
+
+Forge3D 在 Mac 上管理本地 3MF 模型库。按封面、名称或编号找到模型后，可以在 Finder 中定位文件，或用 Bambu Studio 编辑工作文件。想保留当前版本时，先用 Fork 创建独立副本。
+
+## 安装与启动
+
+已有 `forge3d` 可执行文件时，直接在它所在的目录运行 `./forge3d serve`。从源码构建需要 macOS 命令行开发工具、[go.mod](go.mod) 指定的 Go 版本或更高版本、Node.js 22.12 及以上版本和 npm。在项目根目录运行以下命令。
+
+```sh
+make build
+./forge3d serve
+```
+
+打开 [本机图库](http://127.0.0.1:7331/)。服务只监听本机回环地址。端口被占用时可改用 `./forge3d serve --port 7332`。在终端按 `Ctrl+C` 停止服务。
+
+构建后的 `forge3d` 已包含网页资源，无需单独启动前端。若要从任意目录运行，可将它复制到 `PATH` 中的目录，例如 `~/.local/bin/`，然后运行 `forge3d serve`。
+
+模型库目录必须存在。程序依次采用 `--root`、`~/.config/forge3d/config.yaml` 中的 `root` 和默认目录 `~/3D_Objects`。启动时不会改写配置或迁移文件。需要长期使用其他目录时，可在配置文件中设置 `root: ~/Models`。
+
+**首次打开未建索引的库时，网页仅预览。** 确认目录后再建立索引。此操作创建 `.forge3d/library.db`，不移动原件，也不批量生成 `model.yaml`。已有索引的库会自动刷新。
+
+## 从原件开始编辑
+
+1. 在图库中打开模型，查看原始文件和工作文件。封面和打印盘预览来自工程内嵌图片，参数不同的工程也可能显示相同的图片，请核对文件名。
+2. 对原件或已有工作文件执行 Fork，输入副本文件名。可以在创建后打开 Bambu Studio、在 Finder 中显示副本，或仅创建文件。
+3. 在 Bambu Studio 中编辑并按 `⌘S` 保存。网页会自动刷新。另存到同一模型的 `working/` 目录后，新文件也会出现在列表中。
+
+Forge3D 只把工作文件交给 Bambu Studio 编辑，不修改原件的系统权限。通过 Finder 自行打开原件后仍可覆盖它。**Fork 只复制已经保存到磁盘的内容。** 覆盖工作文件前若要保留旧版，请先创建副本。程序没有自动快照或回滚功能。
+
+## 用临时库试用命令行
+
+将下方示例路径换成本机已有的 3MF 文件。首次导入会把原件复制到临时库中的 `001.样例/originals/`，下载目录中的原件保持不变。
+
+```sh
+demo=$(mktemp -d)
+./forge3d --root "$demo" model import --name 样例 "$HOME/Downloads/样例.3mf"
+./forge3d --root "$demo" library scan --dry-run --json
+./forge3d --root "$demo" model list --query 样例
+./forge3d --root "$demo" model get 001 --json
+```
+
+以下命令假设原件名为 `样例.3mf`。若文件名不同，用上一步返回的 `files[].path` 替换 `--source` 的值。在同一终端运行后，打开[临时库](http://127.0.0.1:7332/)检查副本。
+
+```sh
+./forge3d --root "$demo" file fork 001 --source "originals/样例.3mf" --target "working/配色试验.3mf"
+./forge3d --root "$demo" library scan
+./forge3d --root "$demo" serve --port 7332
+```
+
+CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用导入、Fork 或更新命令也会写文件。`library scan --dry-run` 只预览，`library scan` 建立或刷新索引。运行 `./forge3d --help` 查看全部命令。
+
+## 目录与备份
+
+库根目录下的模型目录名以至少三位数字和英文句点开头，例如 `034.暴风战斧`。编号保留前导零。
+
+| 模型目录内的位置 | 用途 |
+| --- | --- |
+| 根目录和 `originals/` | 原始工程 |
+| `working/` 和已有的 `X2D/` | 工作文件 |
+| 其他子目录 | 工程归入「其他工程」 |
+| 模型目录及其子目录中的图片和视频 | 附件 |
+| `model.yaml` | 按需保存人工信息、推荐文件和 Fork 来源 |
+
+备份时保留整个模型目录及库根目录中的 `3D打印模型列表.org`。程序只读 Org 清单。`library import-org` 先预览，添加 `--apply` 后才把缺省信息写入各模型的 YAML 文件。SQLite 索引可以通过 `library rebuild` 重建。
+
+## 接入 MCP 和 HTTP API
+
+Codex 可通过标准输入输出启动 MCP 服务。将示例中的两个路径换成可执行文件和模型库的绝对路径，再添加到本机 Codex 配置中。
+
+```toml
+[mcp_servers.forge3d]
+command = "/Users/yourname/Projects/forge3d/forge3d"
+args = ["--root", "/Users/yourname/3D_Objects", "mcp"]
+```
+
+网页服务的 HTTP 接口以 `/api/v1` 为前缀。`POST` 和 `PATCH` 请求需要带上 `X-Forge3D: 1` 请求头，浏览器请求须同源。表中的 `{n}` 为模型编号。
+
+| 用途 | MCP 工具 | HTTP 接口 |
+| --- | --- | --- |
+| 扫描或预览 | `scan_library` | `POST /scan`，预览传 `{"dry_run":true}` |
+| 搜索、查看详情 | `search_models`、`get_model` | `GET /models?query=034`、`GET /models/{n}` |
+| 编辑、设置推荐 | `update_model`、`set_preferred_file` | `PATCH /models/{n}` |
+| 创建副本 | `fork_file` | `POST /models/{n}/fork` |
+| 打开、定位 | `open_file`、`reveal_file` | `POST /models/{n}/open`、`POST /models/{n}/reveal` |
+
+更新模型信息或推荐文件时，传回详情中的 `revision`。遇到 `METADATA_CONFLICT` 时，重新读取详情并合并修改。
+
+Fork 使用模型内的相对路径 `source` 和 `target`。可选参数 `after` 默认为 `none`，也可传 `open` 或 `reveal`。收到 `TARGET_EXISTS` 时另选文件名。若结果中 `created` 为 `true`，副本已保存在返回的 `path`，打开失败时只需重试打开。
+
+## 开发与验证
+
+运行 `make test` 检查前端类型和构建结果，执行 Go 竞态测试和静态检查。文件写入测试使用临时目录，调用 macOS 应用的测试使用替身。修改前端后重新执行 `make build`，再重启服务，让可执行文件使用最新的网页资源。
+
+运行 `make smoke` 可在临时库中使用无头 Chromium 验证桌面和手机布局，以及搜索、建索引、Fork、另存为、编辑信息、收藏和导入流程。测试会自行启动本机服务，结束后关闭并清理临时库。若缺少对应的 Chromium，先运行 `make build`，再运行 `web/node_modules/.bin/playwright-core install chromium`。
+
+要验证外部保存，可在上述临时库中修改副本，检查保存后文件数是否保持不变，再另存为新文件并确认列表新增一项。最后重建索引，检查推荐文件及副本来源是否保留。

@@ -1,0 +1,282 @@
+// Run after building the embedded UI and binary: node web/smoke.mjs [screenshot-dir]
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright-core'
+
+const binary = fileURLToPath(new URL('../forge3d', import.meta.url))
+const shots = process.argv[2] && resolve(process.argv[2])
+const scratch = await mkdtemp(join(tmpdir(), 'forge3d-smoke-'))
+const root = join(scratch, 'models')
+const model = join(root, '034.测试模型')
+const original = join(model, 'Stormbreaker + V2.3mf')
+const db = join(root, '.forge3d', 'library.db')
+
+async function fixture() {
+  const pkg = join(scratch, 'package')
+  for (const dir of ['3D', 'Metadata', '_rels']) await mkdir(join(pkg, dir), { recursive: true })
+  await writeFile(
+    join(pkg, '[Content_Types].xml'),
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+    <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+    <Default Extension="png" ContentType="image/png"/>
+  </Types>`,
+  )
+  await writeFile(
+    join(pkg, '_rels', '.rels'),
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+    <Relationship Target="/3D/3dmodel.model" Id="m" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+  </Relationships>`,
+  )
+  await writeFile(
+    join(pkg, '3D', '3dmodel.model'),
+    `<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="millimeter">
+    <resources><object id="1" type="model"><mesh>
+      <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/><vertex x="0" y="0" z="1"/></vertices>
+      <triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/><triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/></triangles>
+    </mesh></object></resources><build><item objectid="1"/></build>
+  </model>`,
+  )
+  const pixel = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  )
+  await writeFile(join(pkg, 'Metadata', 'plate_1.png'), pixel)
+  await mkdir(model, { recursive: true })
+  execFileSync('/usr/bin/zip', ['-q', '-r', '-X', original, '.'], { cwd: pkg })
+  const second = join(root, '002.刮刀')
+  await mkdir(second)
+  await copyFile(original, join(second, 'Scraper.3mf'))
+  await writeFile(
+    join(root, '3D打印模型列表.org'),
+    '| 002 | 刮刀 |  |\n| 034 | 暴风战斧 | https://example.org/item#profileId-3 |\n',
+  )
+}
+
+// Discover the ephemeral port from this process only. Never attach to an
+// already running instance, which could be serving the user's real library.
+function start() {
+  const child = spawn(binary, ['--root', root, 'serve', '--port', '0'], {
+    cwd: scratch,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  const closed = new Promise((resolve) => child.once('close', resolve))
+  const url = new Promise((resolve, reject) => {
+    let log = ''
+    const timer = setTimeout(() => reject(new Error('Server startup timed out. ' + log)), 15000)
+    const onData = (chunk) => {
+      log += chunk
+      const match = log.match(/http:\/\/127\.0\.0\.1:\d+\//)
+      if (match) {
+        clearTimeout(timer)
+        child.stderr.off('data', onData)
+        resolve(match[0])
+      }
+    }
+    child.stderr.setEncoding('utf8').on('data', onData)
+    child.once('error', reject)
+    child.once('close', (code) => {
+      clearTimeout(timer)
+      reject(new Error(`Server exited (${code}). ${log}`))
+    })
+  })
+  return {
+    url,
+    async stop() {
+      if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+      const timer = setTimeout(() => child.kill('SIGKILL'), 12000)
+      try {
+        await closed
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+  }
+}
+
+async function checkLayout(page, name) {
+  for (const [device, width, height] of [
+    ['mobile', 390, 844],
+    ['desktop', 1440, 960],
+  ]) {
+    await page.setViewportSize({ width, height })
+    const overflow = await page.evaluate(async () => {
+      await document.fonts.ready
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth
+    })
+    if (shots) await page.screenshot({ path: join(shots, name + '-' + device + '.png'), fullPage: true })
+    assert(overflow <= 2, `${name} ${device} overflows by ${overflow}px`)
+  }
+}
+
+async function exercise(page, url) {
+  const errors = []
+  page.on('pageerror', (err) => errors.push(err.message))
+  page.setDefaultTimeout(8000)
+  const ui = (id) => page.getByTestId(id)
+  const initial = await readFile(original)
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
+  await ui('model-034').waitFor()
+  await ui('model-002').waitFor()
+  await checkLayout(page, 'gallery')
+  await ui('search').fill('暴风')
+  await ui('model-002').waitFor({ state: 'hidden' })
+  await ui('model-034').click()
+  await ui('fork').waitFor()
+  await checkLayout(page, 'detail')
+  await ui('fork').click()
+  await ui('confirm-index').waitFor()
+  await assert.rejects(access(db), { code: 'ENOENT' })
+  await assert.rejects(access(join(model, 'model.yaml')), { code: 'ENOENT' })
+  await ui('confirm-index').click()
+  const name = '圆钝 + PETG'
+  await ui('fork-name').fill(name)
+  await access(db)
+  await ui('after-none').click()
+  await checkLayout(page, 'fork')
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.url().endsWith('/api/v1/models/034/fork') && r.request().method() === 'POST',
+    ),
+    ui('confirm-fork').click(),
+  ])
+  const result = await response.json()
+  assert.equal(result.created, true, JSON.stringify(result))
+  assert.equal(result.after_status, 'none')
+  assert.equal(result.path, 'working/' + name + '.3mf')
+  const target = join(model, result.path)
+  assert.deepEqual(await readFile(target), initial)
+  assert.notEqual((await stat(target)).ino, (await stat(original)).ino)
+  await page.getByText(name).first().waitFor()
+  const saveAs = '外部另存为'
+  await copyFile(target, join(model, 'working', saveAs + '.3mf'))
+  await page.getByText(saveAs).first().waitFor({ timeout: 5000 })
+  await checkLayout(page, 'updated')
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  await button(name + '.3mf').click()
+  await button('设为推荐文件').click()
+  await page.locator('.filename .accent').waitFor()
+  await button('编辑信息').click()
+  await page.getByLabel('分类', { exact: true }).fill('道具')
+  await page.getByLabel('标签', { exact: true }).fill('雷神，配色')
+  await button('保存修改').click()
+  await page.locator('.tags').getByText('配色').waitFor()
+  await button('收藏').click()
+  await button('取消收藏').waitFor()
+  await page.getByRole('link', { name: '我的收藏' }).click()
+  await ui('model-034').waitFor()
+  await button('打开推荐').waitFor()
+  await page.getByRole('link', { name: '模型库', exact: true }).first().click()
+  await button('导入模型').click()
+  await page.locator('dialog input[type=file]').setInputFiles(original)
+  await page.getByLabel('模型名称').fill('本机导入')
+  await page.locator('dialog').getByRole('button', { name: '导入模型' }).click()
+  await page.locator('.title-line').getByText('本机导入').waitFor()
+  assert.deepEqual(await readFile(join(root, '035.本机导入', 'originals', 'Stormbreaker + V2.3mf')), initial)
+  assert.deepEqual(await readFile(original), initial)
+  assert.deepEqual(errors, [])
+}
+
+// Optional, read-only render checks on an already running local instance.
+// Reject all non-GET requests before they leave the isolated browser context.
+async function checkPreview(port) {
+  const url = new URL('http://127.0.0.1:' + Number(port) + '/')
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
+    await page.route('**/*', (route) => {
+      const req = route.request()
+      return req.method() === 'GET' && new URL(req.url()).origin === url.origin
+        ? route.continue()
+        : route.abort()
+    })
+    const errors = []
+    page.on('pageerror', (err) => errors.push(err.message))
+    page.setDefaultTimeout(8000)
+    const loaded = page.waitForResponse((r) => r.url().endsWith('/api/v1/models'))
+    await page.goto(url.href)
+    const { models } = await (await loaded).json()
+    assert.ok(models.length)
+    await page.waitForFunction((n) => document.querySelectorAll('.gallery .card').length === n, models.length)
+    await page.locator('.card img').evaluateAll((imgs) =>
+      Promise.all(
+        imgs.map((img) => {
+          img.loading = 'eager'
+          return img.decode()
+        }),
+      ),
+    )
+    if (shots) await page.screenshot({ path: join(shots, 'library.png') })
+    const first = models.toSorted((a, b) => Number(b.number) - Number(a.number))[0]
+    await page
+      .getByTestId('model-' + first.number)
+      .first()
+      .click()
+    await page.locator('.detail .poster').waitFor()
+    await page.locator('.detail img').evaluateAll((imgs) =>
+      Promise.all(
+        imgs.map((img) => {
+          img.loading = 'eager'
+          return img.decode()
+        }),
+      ),
+    )
+    if (shots) await page.screenshot({ path: join(shots, 'files.png'), fullPage: true })
+    await checkLayout(page, 'model')
+    if (first.files.some((f) => f.plates?.length > 1)) {
+      await page
+        .locator('.file')
+        .filter({ hasText: /\d+ 盘/ })
+        .first()
+        .locator('.thumbnail')
+        .click()
+      await page.locator('dialog .stage img').evaluate((img) => img.decode())
+      const items = page.locator('.strip button')
+      if (await items.count()) {
+        await items.last().click()
+        await page.locator('dialog .stage img').evaluate((img) => img.decode())
+        if (shots) await page.screenshot({ path: join(shots, 'plates.png') })
+      }
+      await page.keyboard.press('Escape')
+    }
+    if (await page.locator('.album').count()) {
+      await page.locator('.album').click()
+      await page.locator('.strip button').last().click()
+      await page.locator('dialog .stage img').evaluate((img) => img.decode())
+    }
+    assert.deepEqual(errors, [])
+    console.log('PASS · 只读图库与文件预览 · ' + models.length + ' 个模型')
+  } finally {
+    await browser.close()
+  }
+}
+
+try {
+  if (shots) await mkdir(shots, { recursive: true })
+  if (process.argv[3] === '--preview') {
+    await checkPreview(process.argv[4])
+  } else {
+    await fixture()
+    const server = start()
+    try {
+      const url = await server.url
+      const browser = await chromium.launch({ headless: true })
+      try {
+        const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
+        await exercise(page, url)
+        console.log('PASS · 搜索、预览、建立索引、Fork、自动刷新、推荐、编辑、收藏、导入、桌面与移动布局')
+      } finally {
+        await browser.close()
+      }
+    } finally {
+      await server.stop()
+    }
+  }
+} finally {
+  await rm(scratch, { recursive: true, force: true })
+}
