@@ -16,11 +16,8 @@ mod uploads;
 use std::path::Path;
 pub use types::*;
 
-fn main() {
-    if let Err(err) = cli::run() {
-        eprintln!("{}", serde_json::json!(err));
-        std::process::exit(1);
-    }
+fn main() -> std::process::ExitCode {
+    cli::run()
 }
 
 fn search(root: &Path, filter: SearchInput) -> Result<Library> {

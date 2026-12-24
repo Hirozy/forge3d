@@ -8,6 +8,7 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    process::ExitCode,
 };
 
 #[derive(Parser)]
@@ -22,7 +23,7 @@ struct Cli {
     /// Library directory (overrides ~/.config/forge3d/config.yaml and ~/Forge3D).
     #[arg(long, global = true, value_name = "DIRECTORY")]
     root: Option<PathBuf>,
-    /// Print compact JSON instead of a summary or indented JSON.
+    /// Print compact JSON results and send errors to stderr as JSON.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -32,6 +33,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Serve the web app on 127.0.0.1.
+    #[command(visible_alias = "server")]
     Serve {
         #[arg(long, default_value_t = 7331)]
         port: u16,
@@ -307,7 +309,12 @@ fn update(root: &Path, number: &str, patch: Patch, json: bool) -> Result<()> {
     output(&actions::update(root, number, patch)?, json)
 }
 
-pub fn run() -> Result<()> {
+fn json_error(err: AppError) -> ExitCode {
+    eprintln!("{}", serde_json::json!(err));
+    ExitCode::FAILURE
+}
+
+pub fn run() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(args) => args,
         Err(err)
@@ -319,16 +326,40 @@ pub fn run() -> Result<()> {
             ) =>
         {
             print!("{err}");
-            return Ok(());
+            return ExitCode::SUCCESS;
         }
         Err(err) => {
-            return Err(AppError::new(
-                "INVALID_ARGUMENT",
-                err.to_string().trim(),
-                "",
-            ));
+            // Parsing failed before clap could return the global flags.
+            if env::args_os()
+                .skip(1)
+                .take_while(|arg| arg != "--")
+                .any(|arg| arg == "--json")
+            {
+                return json_error(AppError::new(
+                    "INVALID_ARGUMENT",
+                    err.to_string().trim(),
+                    "",
+                ));
+            }
+            let _ = err.print();
+            return ExitCode::FAILURE;
         }
     };
+    let json = cli.json;
+    match execute(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) if json => json_error(err),
+        Err(err) => {
+            eprintln!("error: {err}");
+            if !err.suggestion.is_empty() {
+                eprintln!("  tip: try '{}'", err.suggestion);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
         Cli::command().print_help()?;
         return Ok(());

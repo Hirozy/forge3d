@@ -45,13 +45,41 @@ fn success(home: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-fn failure(home: &Path, args: &[&str], code: &str) -> Value {
+fn failure(home: &Path, args: &[&str]) -> String {
     let out = invoke(home, args);
     assert!(!out.status.success(), "{args:?}");
     assert!(out.stdout.is_empty());
-    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    String::from_utf8(out.stderr).unwrap()
+}
+
+fn json_failure(home: &Path, args: &[&str], code: &str) -> Value {
+    let err: Value = serde_json::from_str(&failure(home, args)).unwrap();
     assert_eq!(err["code"], code, "{err}");
     err
+}
+
+#[test]
+fn server_is_an_alias_and_cli_errors_are_readable_by_default() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let serve = invoke(home, &["serve", "--help"]);
+    let server = invoke(home, &["server", "--help"]);
+    assert!(serve.status.success() && server.status.success());
+    assert_eq!(serve.stdout, server.stdout);
+    assert!(String::from_utf8(server.stdout).unwrap().contains("--port"));
+
+    let typo = failure(home, &["serv"]);
+    assert!(typo.starts_with("error: unrecognized subcommand 'serv'"));
+    assert!(typo.contains("tip:") && typo.contains("serve"));
+    assert!(typo.contains("\nUsage:") && !typo.contains("\\n"));
+    assert_eq!(failure(home, &["serv", "--", "--json"]), typo);
+    for args in [["--json", "serv"], ["serv", "--json"]] {
+        let err = json_failure(home, &args, "INVALID_ARGUMENT");
+        assert_eq!(err["message"], typo.trim());
+    }
+    fs::create_dir(home.join("Forge3D")).unwrap();
+    let missing = failure(home, &["model", "get", "999"]);
+    assert_eq!(missing.trim(), "error: Model 999 was not found.");
 }
 
 #[test]
@@ -66,7 +94,7 @@ fn defaults_config_and_english_messages() {
             .contains("Local 3MF library")
     );
     let workspace = home.join("Forge3D");
-    failure(home, &["model", "list"], "NOT_FOUND");
+    json_failure(home, &["--json", "model", "list"], "NOT_FOUND");
     assert!(!workspace.exists());
     fs::create_dir(&workspace).unwrap();
     let lib = success(home, &["library", "scan", "--json", "--dry-run"]);
@@ -86,27 +114,31 @@ fn defaults_config_and_english_messages() {
         String::from_utf8(list.stdout).unwrap(),
         "034  Sample  (0)\n1 model, 0 projects\n"
     );
-    let err = failure(home, &["model", "get", "999"], "NOT_FOUND");
+    let err = json_failure(home, &["model", "get", "999", "--json"], "NOT_FOUND");
     assert_eq!(err["message"], "Model 999 was not found.");
-    failure(
+    json_failure(
         home,
-        &["model", "prefer", "034", "--revision", "abc"],
+        &["model", "prefer", "034", "--revision", "abc", "--json"],
         "INVALID_ARGUMENT",
     );
-    failure(home, &["library", "import-org"], "INVALID_ARGUMENT");
-    failure(
+    json_failure(
         home,
-        &["file", "reveal", "999", "--slicer", "orca"],
+        &["library", "import-org", "--json"],
         "INVALID_ARGUMENT",
     );
-    failure(
+    json_failure(
         home,
-        &["file", "open", "999", "--slicer", "unknown"],
+        &["file", "reveal", "999", "--slicer", "orca", "--json"],
+        "INVALID_ARGUMENT",
+    );
+    json_failure(
+        home,
+        &["file", "open", "999", "--slicer", "unknown", "--json"],
         "INVALID_ARGUMENT",
     );
 
     fs::write(&config, "root: [\n").unwrap();
-    let err = failure(home, &["model", "list"], "INVALID_CONFIG");
+    let err = json_failure(home, &["model", "list", "--json"], "INVALID_CONFIG");
     assert!(err["message"].as_str().unwrap().contains("configuration"));
     let override_lib = success(home, &["model", "list", "--root", "Forge3D", "--json"]);
     assert_eq!(override_lib["models"], json!([]));
@@ -135,7 +167,11 @@ fn agent_config_in_forge3d_targets_the_nested_library() {
     assert_eq!(server["command"], report["executable"]);
     assert_eq!(server["args"], json!(["--root", models, "mcp"]));
     assert!(!home.join(".codex/config.toml").exists());
-    failure(home, &["agent", "init", "--root", "."], "INVALID_PATH");
+    json_failure(
+        home,
+        &["agent", "init", "--root", ".", "--json"],
+        "INVALID_PATH",
+    );
 }
 
 #[test]
@@ -282,9 +318,11 @@ fn import_fork_and_patch_with_explicit_clears() {
     assert_eq!(copy["path"], target);
     assert_eq!(copy["after_status"], "none");
     assert_eq!(
-        failure(home, &fork, "TARGET_EXISTS")["suggestion"],
+        json_failure(home, &fork, "TARGET_EXISTS")["suggestion"],
         "working/副本 (2).3mf"
     );
+    let collision = failure(home, &fork[..fork.len() - 1]);
+    assert!(collision.contains("tip: try 'working/副本 (2).3mf'"));
     let info = call(&["model", "get", "001", "--json"]);
     let config = home.join(".config/forge3d/config.yaml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -300,11 +338,11 @@ fn import_fork_and_patch_with_explicit_clears() {
         (Some("bambu"), "MissingBambu"),
         (Some("orca"), "MissingOrca"),
     ] {
-        let mut args = vec!["file", "open", "001", "--path", target];
+        let mut args = vec!["file", "open", "001", "--path", target, "--json"];
         if let Some(slicer) = slicer {
             args.extend(["--slicer", slicer]);
         }
-        let err = failure(home, &args, "INVALID_CONFIG");
+        let err = json_failure(home, &args, "INVALID_CONFIG");
         assert!(
             err["message"]
                 .as_str()
@@ -328,7 +366,7 @@ fn import_fork_and_patch_with_explicit_clears() {
     let changed = call(&update);
     assert_eq!(changed["favorite"], true);
     assert_eq!(changed["tags"], json!(["a", "b"]));
-    failure(home, &update, "METADATA_CONFLICT");
+    json_failure(home, &update, "METADATA_CONFLICT");
     let results = call(&["model", "list", "--favorite", "--query", "别名", "--json"]);
     assert_eq!(results["models"].as_array().unwrap().len(), 1);
     let preferred = call(&[

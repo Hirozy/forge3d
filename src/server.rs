@@ -117,7 +117,20 @@ async fn refresh_index(api: Shared) {
 pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
     let dir = root.clone();
     let initial = blocking(move || scan::scan(&dir, false)).await?;
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|err| {
+            if err.kind() != std::io::ErrorKind::AddrInUse {
+                return AppError::from(err);
+            }
+            let mut error = AppError::new(
+                "IO_ERROR",
+                format!("Port {port} is already in use on 127.0.0.1."),
+                format!("127.0.0.1 的端口 {port} 已被占用。"),
+            );
+            error.suggestion = "forge3d serve --port 0".into();
+            error
+        })?;
     let addr = listener.local_addr()?;
     let api = Arc::new(Api {
         root,
