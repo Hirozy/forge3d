@@ -44,7 +44,7 @@ enum Command {
     /// List, inspect, edit or import models.
     #[command(subcommand)]
     Model(ModelCommand),
-    /// Fork a project, open a working copy or reveal files in the file manager.
+    /// Fork, annotate, open or locate project files.
     #[command(subcommand)]
     File(FileCommand),
 }
@@ -85,6 +85,7 @@ enum ModelCommand {
         tags: Option<String>,
         #[arg(long, num_args=0..=1, default_missing_value="true", require_equals=true)]
         favorite: Option<bool>,
+        /// Model-wide notes. Use file notes for an individual working file.
         #[arg(long)]
         notes: Option<String>,
         #[arg(long, value_name = "RELATIVE_PATH")]
@@ -126,6 +127,18 @@ enum FileCommand {
         /// Slicer to use with --after open.
         #[arg(long, value_enum, default_value = "bambu")]
         slicer: Slicer,
+    },
+    /// Set or clear the change notes for one working file.
+    Notes {
+        number: String,
+        #[arg(long, value_name = "WORKING_FILE")]
+        path: String,
+        /// Current revision from model get.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        revision: String,
+        /// Describe what changed. Pass an empty string to clear.
+        #[arg(long, value_name = "TEXT")]
+        notes: String,
     },
     /// Open the specified or preferred working file in Bambu Studio or OrcaSlicer.
     Open {
@@ -390,6 +403,15 @@ pub fn run() -> Result<()> {
                         slicer,
                     },
                 )?,
+                json,
+            ),
+            FileCommand::Notes {
+                number,
+                path,
+                revision,
+                notes,
+            } => output(
+                &actions::set_file_notes(&root, &number, &path, &revision, &notes)?,
                 json,
             ),
             FileCommand::Open {

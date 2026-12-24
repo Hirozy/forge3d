@@ -42,6 +42,7 @@ struct UpdateArgs {
     category: Option<String>,
     tags: Option<Vec<String>>,
     favorite: Option<bool>,
+    /// Model-wide notes. Use set_file_notes for an individual working file.
     notes: Option<String>,
     cover: Option<String>,
     preferred: Option<String>,
@@ -54,6 +55,19 @@ struct PreferArgs {
     revision: String,
     /// Relative working file path. Pass an empty string to clear the preference.
     path: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FileNotesArgs {
+    /// Model number including leading zeros.
+    number: String,
+    /// Relative path of a working file from get_model.
+    path: String,
+    /// Current model revision from get_model.
+    revision: String,
+    /// Describe changes in this working file. An empty string clears its notes.
+    notes: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -141,14 +155,14 @@ impl Tools {
     }
 
     #[tool(
-        description = "Get model details, relative file paths, sources, preferred file, and revision."
+        description = "Get model details, relative file paths, sources, optional working file notes (files[].notes), preferred file, and revision."
     )]
     async fn get_model(&self, Parameters(args): Parameters<ModelArgs>) -> ToolResult {
         self.call(move |root| details(root, &args.number)).await
     }
 
     #[tool(
-        description = "Update only the supplied fields using the revision from get_model. Use empty strings or arrays to clear fields."
+        description = "Update the supplied model fields using the revision from get_model. Use empty strings or arrays to clear fields. For working file notes use set_file_notes."
     )]
     async fn update_model(&self, Parameters(a): Parameters<UpdateArgs>) -> ToolResult {
         self.call(move |root| {
@@ -168,6 +182,16 @@ impl Tools {
                     preferred: a.preferred,
                 },
             )
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Replace a working file's change notes using the revision from get_model. Pass an empty string to clear them. Returns the updated model."
+    )]
+    async fn set_file_notes(&self, Parameters(a): Parameters<FileNotesArgs>) -> ToolResult {
+        self.call(move |root| {
+            actions::set_file_notes(root, &a.number, &a.path, &a.revision, &a.notes)
         })
         .await
     }
@@ -235,7 +259,9 @@ impl ServerHandler for Tools {
                 ..Default::default()
             },
             capabilities: ServerCapabilities::builder().enable_tools().build(),
-            ..Default::default()
+            instructions: Some(
+                "Use get_model for relative file paths and the current revision. Optional files[].notes describe changes to individual working files. Use set_file_notes to edit them and update_model for model-wide notes.".into(),
+            ),
         }
     }
 }
@@ -353,13 +379,31 @@ mod tests {
         let answer = exchange(&mut client, 0, "initialize", initialize).await;
         assert_eq!(answer["serverInfo"]["name"], "forge3d");
         assert_eq!(answer["protocolVersion"], "2025-06-18");
+        assert!(
+            answer["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("set_file_notes")
+        );
         client
             .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
             .await
             .unwrap();
         let tools = exchange(&mut client, 1, "tools/list", json!({})).await;
         let list = tools["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 8);
+        assert_eq!(list.len(), 9);
+        let notes_tool = list
+            .iter()
+            .find(|tool| tool["name"] == "set_file_notes")
+            .unwrap();
+        let schema = &notes_tool["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false);
+        let required = schema["required"].as_array().unwrap();
+        assert_eq!(required.len(), 4);
+        for key in ["number", "path", "revision", "notes"] {
+            assert!(required.contains(&json!(key)));
+            assert_eq!(schema["properties"][key]["type"], "string");
+        }
         for tool in list {
             let name = tool["name"].as_str().unwrap();
             assert_eq!(
@@ -383,13 +427,48 @@ mod tests {
         assert_eq!(conflict["code"], "TARGET_EXISTS");
         assert_eq!(conflict["suggestion"], "working/副本 (2).3mf");
         let m = call(&mut client, "get_model", json!({"number":"034"}), false).await;
-        let update =
-            json!({"number":"034","revision":m["revision"],"tags":["hello"],"favorite":true});
+        let update = json!({
+            "number":"034", "revision":m["revision"], "tags":["hello"],
+            "favorite":true, "notes":"Model notes"
+        });
         let updated = call(&mut client, "update_model", update.clone(), false).await;
+        let path = "working/副本.3mf";
+        let notes = "缩放至 80%\nAdded extra supports";
+        let mut args =
+            json!({"number":"034","revision":updated["revision"],"path":path,"notes":notes});
+        let saved = call(&mut client, "set_file_notes", args.clone(), false).await;
+        let read = call(&mut client, "get_model", json!({"number":"034"}), false).await;
+        assert_eq!(read["revision"], saved["revision"]);
+        assert_eq!(read["notes"], "Model notes");
+        let file = read["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == path)
+            .unwrap();
+        assert_eq!(file["notes"], notes);
+        assert_eq!(file["forked_from"], "A+B.3mf");
+        args["notes"] = json!("");
+        let stale = call(&mut client, "set_file_notes", args.clone(), true).await;
+        assert_eq!(stale["code"], "METADATA_CONFLICT");
+        args["revision"] = read["revision"].clone();
+        args["path"] = json!("A+B.3mf");
+        let original = call(&mut client, "set_file_notes", args.clone(), true).await;
+        assert_eq!(original["code"], "INVALID_PATH");
+        args["path"] = json!(path);
+        let cleared = call(&mut client, "set_file_notes", args, false).await;
+        assert!(
+            cleared["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f.get("notes").is_none())
+        );
+        assert_eq!(cleared["notes"], "Model notes");
         call(
             &mut client,
             "set_preferred_file",
-            json!({"number":"034","revision":updated["revision"],"path":"working/副本.3mf"}),
+            json!({"number":"034","revision":cleared["revision"],"path":path}),
             false,
         )
         .await;

@@ -234,15 +234,18 @@ fn merge_metadata(m: &mut Model, doc: &Mapping) {
         m.tags = tags.iter().map(scalar).collect();
     }
     if let Some(files) = doc.get("files").and_then(Value::as_sequence) {
-        let sources: HashMap<_, _> = files
+        let by_path: HashMap<_, _> = files
             .iter()
-            .filter_map(|v| Some((scalar(v.get("path")?), scalar(v.get("forked_from")?))))
+            .filter_map(|row| Some((row.get("path")?.as_str()?, row)))
             .collect();
         for file in &mut m.files {
             if file.project()
-                && let Some(source) = sources.get(&file.path)
+                && let Some(row) = by_path.get(file.path.as_str())
             {
-                file.forked_from.clone_from(source);
+                file.forked_from = row.get("forked_from").map(scalar).unwrap_or_default();
+                if file.group == "working" {
+                    file.notes = row.get("notes").map(scalar).unwrap_or_default();
+                }
             }
         }
     }

@@ -140,6 +140,10 @@ async function checkLanguages(page, url) {
   await checkLayout(page, 'gallery-en')
   await ui('model-002').click()
   await page.locator('.filename').click()
+  await page.getByRole('button', { name: 'Add change notes' }).click()
+  await page.getByRole('heading', { name: 'Build library index' }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.filename').click()
   await page.getByRole('button', { name: 'Delete working file' }).click()
   await page.getByRole('heading', { name: 'Build library index' }).waitFor()
   await page.keyboard.press('Escape')
@@ -318,6 +322,52 @@ async function checkOriginals(page, bytes) {
   await checkLayout(page, 'originals')
 }
 
+async function checkFileNotes(page, name) {
+  const ui = (id) => page.getByTestId(id)
+  const preview = page.locator('.file-notes-preview')
+  const draft = ui('file-notes')
+  const save = ui('save-file-notes')
+  const notes = '安装孔扩大 0.2 mm，材料改为 PETG。\n增加 2 层底面\n<test> #3'
+  await page.locator('.filename').filter({ hasText: name }).click()
+  await ui('edit-file-notes').click()
+  assert(await save.isDisabled())
+  await draft.fill(notes)
+  await checkLayout(page, 'file-notes')
+  await page.route(
+    '**/api/v1/models/034/file-notes',
+    (r) => r.fulfill({ status: 409, json: { code: 'METADATA_CONFLICT', message: '测试版本冲突' } }),
+    { times: 1 },
+  )
+  await save.click()
+  await page.getByRole('alert').filter({ hasText: '测试版本冲突' }).waitFor()
+  assert.equal(await draft.inputValue(), notes)
+  await save.click()
+  await preview.waitFor()
+  await page.reload()
+  await preview.waitFor()
+  assert.equal(await preview.textContent(), notes)
+  await checkLayout(page, 'file-notes-preview')
+  await preview.click()
+  assert.equal(await page.locator('dd.file-notes').textContent(), notes)
+  await ui('trash-working').click()
+  await page.locator('#trash-note').filter({ hasText: '文件备注将一并清除' }).waitFor()
+  await ui('cancel-trash').click()
+  await ui('edit-file-notes').click()
+  assert.equal(await draft.inputValue(), notes)
+  await draft.fill('取消后保留原备注')
+  await page.keyboard.press('Escape')
+  await ui('edit-file-notes').click()
+  assert.equal(await draft.inputValue(), notes)
+  await draft.fill('改为 3 层底面')
+  await save.click()
+  await preview.filter({ hasText: '改为 3 层底面' }).click()
+  await ui('edit-file-notes').click()
+  await draft.fill('')
+  await save.click()
+  await preview.waitFor({ state: 'hidden' })
+  await page.locator('.filename .accent').waitFor()
+}
+
 async function checkTrash(page, preferred, saveAs) {
   const ui = (id) => page.getByTestId(id)
   const filename = (name) => page.locator('.filename').filter({ hasText: name })
@@ -383,6 +433,7 @@ async function exercise(page, url) {
   await page.locator('.filename').click()
   await page.getByRole('dialog').waitFor()
   assert.equal(await ui('trash-working').count(), 0)
+  assert.equal(await ui('edit-file-notes').count(), 0)
   await page.keyboard.press('Escape')
   await ui('fork').click()
   await ui('confirm-index').waitFor()
@@ -437,6 +488,8 @@ async function exercise(page, url) {
   await page.getByRole('dialog').getByRole('button', { name: '用 OrcaSlicer 打开' }).waitFor()
   await button('设为推荐文件').click()
   await page.locator('.filename .accent').waitFor()
+  await checkFileNotes(page, name)
+  assert.deepEqual(await readFile(target), initial)
   await checkTrash(page, name, saveAs)
   assert.deepEqual(await readFile(original), initial)
   await button('编辑信息').click()
@@ -610,7 +663,7 @@ try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
         await exercise(page, url)
         console.log(
-          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, trash, retry, refresh, edits, favorites, import, add originals, attachments, video, downloads, desktop and mobile layouts',
+          'PASS · English and Chinese · gallery, indexing, Fork, both slicers, file notes, trash, retry, refresh, edits, favorites, import, add originals, attachments, video, downloads, desktop and mobile layouts',
         )
       } finally {
         await browser.close()

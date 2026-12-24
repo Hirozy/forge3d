@@ -189,6 +189,7 @@ fn router(api: Shared) -> Router {
         .route("/api/v1/models/{number}/open", post(launch))
         .route("/api/v1/models/{number}/reveal", post(launch))
         .route("/api/v1/models/{number}/fork", post(fork))
+        .route("/api/v1/models/{number}/file-notes", post(set_file_notes))
         .route("/api/v1/models/{number}/trash", post(trash))
         .route(
             "/api/v1/models/import",
@@ -456,6 +457,32 @@ async fn fork(
     })
     .await?;
     Ok(Json(result.localized(zh)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileNotesRequest {
+    path: String,
+    revision: String,
+    notes: String,
+}
+
+async fn set_file_notes(
+    State(api): State<Shared>,
+    Path(number): Path<String>,
+    Extension(Language(zh)): Extension<Language>,
+    request: Request,
+) -> Result<Response> {
+    api.writable()?;
+    let args: FileNotesRequest = parse(request).await?;
+    let m = blocking(move || {
+        let m =
+            actions::set_file_notes(&api.root, &number, &args.path, &args.revision, &args.notes)?;
+        api.invalidate();
+        Ok(m)
+    })
+    .await?;
+    Ok(Json(m.localized(zh)).into_response())
 }
 
 async fn trash(
@@ -982,6 +1009,68 @@ pub(crate) mod tests {
     }
 
     const WRITE: &[(&str, &str)] = &[("x-forge3d", "1"), ("origin", "http://127.0.0.1:7331")];
+
+    #[tokio::test]
+    async fn file_notes_require_index_and_current_revision_and_can_be_cleared() {
+        use serde_json::json;
+        let (tmp, data) = fixture();
+        let app = app(&tmp);
+        let dir = tmp.path().join("034.暴风");
+        let path = "working/配色.3mf";
+        fs::create_dir(dir.join("working")).unwrap();
+        fs::write(dir.join(path), &data).unwrap();
+        let route = "/models/034/file-notes";
+        let post = |body: Value| request(&app, "POST", route, body.to_string(), WRITE);
+        let revision = details(tmp.path(), "034").unwrap().revision;
+        let notes = "改为双色\n加厚底座";
+        let payload = json!({"path": path, "revision": revision, "notes": notes});
+        assert_eq!(post(payload.clone()).await.0, 409);
+        assert_eq!(request(&app, "POST", "/scan", "", WRITE).await.0, 200);
+        for (body, code) in [
+            (
+                json!({"path": path, "revision": revision}),
+                "INVALID_REQUEST",
+            ),
+            (
+                json!({"path": path, "revision": revision, "notes": notes, "extra": true}),
+                "INVALID_REQUEST",
+            ),
+            (
+                json!({"path": "A+B.3mf", "revision": revision, "notes": notes}),
+                "INVALID_PATH",
+            ),
+        ] {
+            let (status, _, bytes) = post(body).await;
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap()["code"],
+                code
+            );
+        }
+        let (status, _, bytes) = post(payload.clone()).await;
+        assert_eq!(status, 200);
+        let saved: crate::Model = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved.find(path).unwrap().notes, notes);
+        assert_ne!(saved.revision, revision);
+        let (status, _, bytes) = post(payload).await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["code"],
+            "METADATA_CONFLICT"
+        );
+        let (status, _, bytes) =
+            post(json!({"path": path, "revision": saved.revision, "notes": ""})).await;
+        assert_eq!(status, 200);
+        let cleared: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            cleared["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|file| file.get("notes").is_none())
+        );
+        assert_eq!(fs::read(dir.join(path)).unwrap(), data);
+    }
 
     #[tokio::test]
     async fn trash_requires_local_write_index_and_current_working_file() {

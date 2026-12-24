@@ -226,6 +226,39 @@ fn import_fork_and_patch_with_explicit_clears() {
     assert_eq!(edited["name"], "别名");
     assert_eq!(edited["favorite"], false);
     assert_eq!(edited["tags"], json!([]));
+    let set_notes = |model: &Value, text: &str| {
+        call(&[
+            "file",
+            "notes",
+            "001",
+            "--path",
+            target,
+            "--revision",
+            model["revision"].as_str().unwrap(),
+            "--notes",
+            text,
+            "--json",
+        ])
+    };
+    let notes = "圆角 + PETG\nSupport angle 45°";
+    let saved = set_notes(&edited, notes);
+    let read = call(&["model", "get", "001", "--json"]);
+    assert_eq!(read["revision"], saved["revision"]);
+    assert!(
+        read["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == target && f["notes"] == notes)
+    );
+    let cleared = set_notes(&read, "");
+    assert!(
+        cleared["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f.get("notes").is_none())
+    );
     let orca_target = "working/orca.3mf";
     let created = call(&[
         "file",

@@ -35,11 +35,7 @@ fn clear_references(dir: &Directory, model: &Model, path: &str) -> Result<()> {
             changed = true;
         }
     }
-    if let Some(rows) = doc.fields.get_mut("files").and_then(Value::as_sequence_mut)
-        && rows
-            .iter()
-            .any(|r| r["path"].as_str() == Some(path) && r.get("forked_from").is_some())
-    {
+    if let Some(rows) = doc.fields.get_mut("files").and_then(Value::as_sequence_mut) {
         // Forge3D writes flow lists. Preserve the structure and annotations
         // of handwritten block lists, as well as any custom per-file fields.
         let flow = doc
@@ -50,14 +46,24 @@ fn clear_references(dir: &Directory, model: &Model, path: &str) -> Result<()> {
             .and_then(|yaml| yaml.ensure_document().get_sequence("files"))
             .is_some_and(|list| list.is_flow_style());
         rows.retain_mut(|row| {
-            if row["path"].as_str() != Some(path) || row.get("forked_from").is_none() {
+            if row["path"].as_str() != Some(path) {
                 return true;
             }
-            changed = true;
-            if flow && row.as_mapping().is_some_and(|m| m.len() == 2) {
+            if flow
+                && row.as_mapping().is_some_and(|m| {
+                    m.keys()
+                        .all(|k| matches!(k.as_str(), Some("path" | "forked_from" | "notes")))
+                })
+            {
+                changed = true;
                 return false;
             }
-            row["forked_from"] = "".into();
+            for key in ["forked_from", "notes"] {
+                if let Some(value) = row.get_mut(key) {
+                    changed = true;
+                    *value = "".into();
+                }
+            }
             true
         });
     }
@@ -194,7 +200,7 @@ mod tests {
             fs::write(dir.join(&path), &bytes).unwrap();
             fs::write(dir.join(&sibling), &bytes).unwrap();
             let yaml = format!(
-                "# keep\nname: My model\npreferred: {path}\ncover: {path}\nfiles:\n  - path: {path} # my note\n    custom: keep\n    forked_from: {ORIGINAL}\n  - path: {sibling}\n    forked_from: {path}\nextra: true\n"
+                "# keep\nname: My model\npreferred: {path}\ncover: {path}\nfiles:\n  - path: {path} # my note\n    custom: keep\n    forked_from: {ORIGINAL}\n    notes: first version\n  - path: {sibling}\n    forked_from: {path}\n    notes: next version\nextra: true\n"
             );
             let metadata = dir.join("model.yaml");
             fs::write(&metadata, yaml).unwrap();
@@ -215,11 +221,13 @@ mod tests {
             assert!(m.find(&path).is_err());
             assert!(m.preferred.is_empty() && m.cover.is_empty());
             assert_eq!(m.find(&sibling).unwrap().forked_from, path);
+            assert_eq!(m.find(&sibling).unwrap().notes, "next version");
             let saved = fs::read_to_string(&metadata).unwrap();
             assert!(saved.contains("# my note") && saved.contains("# keep"));
             let doc = parse_model_metadata(saved.as_bytes()).unwrap();
             assert_eq!(doc["files"][0]["custom"], "keep");
             assert_eq!(doc["files"][0]["forked_from"], "");
+            assert_eq!(doc["files"][0]["notes"], "");
             assert_eq!(doc["extra"], true);
         }
     }
@@ -256,6 +264,8 @@ mod tests {
                 .forked_from
                 .is_empty()
         );
+        let revision = details(root, "034").unwrap().revision;
+        crate::actions::set_file_notes(root, "034", path, &revision, "first try").unwrap();
         let warnings = trash_with(root, "034", select(root, path), recycle).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         let saved = fs::read_to_string(dir.join("model.yaml")).unwrap();

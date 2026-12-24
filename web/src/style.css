@@ -868,8 +868,27 @@ kbd {
   overflow-wrap: anywhere;
   max-width: 100%;
 }
-.filename:hover {
+.filename:hover,
+.file-notes-preview:hover {
   color: var(--accent);
+}
+.file-notes-preview {
+  max-width: 100%;
+  margin-top: 6px;
+  align-items: flex-start;
+  font-size: 13px;
+  color: #424c5b;
+  text-align: left;
+}
+.file-notes-preview svg {
+  margin-top: 3px;
+}
+.file-notes-preview span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-wrap;
 }
 .byline {
   font-size: 13px;
@@ -1286,6 +1305,11 @@ dl:empty {
 }
 dt {
   color: var(--soft);
+}
+.file-notes {
+  max-height: 20dvh;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 .actions {
   border-top: 1px solid var(--line);

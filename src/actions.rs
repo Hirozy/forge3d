@@ -385,6 +385,25 @@ impl Document {
         Ok(Self { original, fields })
     }
 
+    // A working file has one metadata row, whether it came from Fork or Save As.
+    fn file_mut(&mut self, path: &str) -> Result<&mut Mapping> {
+        let value = self.fields.entry("files".into()).or_insert(Value::Null);
+        if value.is_null() {
+            *value = Value::Sequence(Vec::new());
+        }
+        let files = value.as_sequence_mut().ok_or_else(invalid_yaml)?;
+        let index = files
+            .iter()
+            .rposition(|row| row["path"].as_str() == Some(path));
+        let index = index.unwrap_or_else(|| {
+            let mut entry = Mapping::new();
+            entry.insert("path".into(), path.into());
+            files.push(entry.into());
+            files.len() - 1
+        });
+        files[index].as_mapping_mut().ok_or_else(invalid_yaml)
+    }
+
     // Editing the syntax tree keeps comments, order and unknown fields. Reparse
     // the result with the scanner and verify every field before publishing.
     fn render(&self) -> Result<String> {
@@ -400,13 +419,14 @@ impl Document {
             .parse::<yaml_edit::YamlFile>()
             .map_err(|_| invalid_yaml())?;
         let doc = yaml.ensure_document();
+        let mut additions = Vec::new();
         for (key, value) in &self.fields {
             if old.get(key) == Some(value) {
                 continue;
             }
             let key = key.as_str().ok_or_else(invalid_yaml)?;
-            // Append a single entry to a handwritten block list without
-            // reserializing earlier entries or their annotations.
+            // Update only the changed fields of handwritten block lists,
+            // preserving custom fields and annotations on other lines.
             if let Some(list) = doc.get_sequence(key).filter(|seq| !seq.is_flow_style()) {
                 if key == "files" {
                     let rows = value.as_sequence().ok_or_else(invalid_yaml)?;
@@ -416,7 +436,20 @@ impl Document {
                         }
                         if let Some(item) = list.get(index) {
                             let entry = item.as_mapping().ok_or_else(invalid_yaml)?;
-                            entry.set("forked_from", edit_value(&row["forked_from"])?);
+                            for field in ["forked_from", "notes"] {
+                                let Some(value) = row.get(field) else {
+                                    continue;
+                                };
+                                match old[key][index].get(field) {
+                                    Some(before) if before == value => (),
+                                    Some(_) => entry.set(field, edit_value(value)?),
+                                    None => {
+                                        let pair =
+                                            format!("{field}: {}", serde_json::to_string(value)?);
+                                        additions.push((entry.clone(), pair));
+                                    }
+                                }
+                            }
                         } else {
                             list.push(edit_value(row)?);
                         }
@@ -431,7 +464,21 @@ impl Document {
             // "034", "null", filenames, and multiline notes remain strings.
             doc.set(key, edit_value(value)?);
         }
-        Ok(yaml.to_string())
+        // yaml-edit includes the next list item's indentation in a block
+        // mapping. Appending there would shift its dash to column zero.
+        // Insert new fields inside the row, in reverse source order.
+        let mut rendered = yaml.to_string();
+        for (entry, pair) in additions.into_iter().rev() {
+            let range = entry.byte_range();
+            if entry.is_flow_style() {
+                rendered.insert_str(range.start as usize + 1, &format!("{pair}, "));
+            } else {
+                let end = rendered[..range.end as usize].trim_end().len();
+                let indent = " ".repeat(entry.start_position(&rendered).column - 1);
+                rendered.insert_str(end, &format!("\n{indent}{pair}"));
+            }
+        }
+        Ok(rendered)
     }
 
     pub fn save(mut self, dir: &Directory, m: &Model) -> Result<()> {
@@ -480,23 +527,43 @@ impl Document {
 
 fn record_fork(dir: &Directory, m: &Model, result: &ForkResult) -> Result<()> {
     let mut doc = Document::read(dir, m)?;
-    let value = doc.fields.entry("files".into()).or_insert(Value::Null);
-    if value.is_null() {
-        *value = Value::Sequence(Vec::new());
-    }
-    let files = value.as_sequence_mut().ok_or_else(invalid_yaml)?;
-    let i = files
-        .iter()
-        .position(|entry| entry["path"].as_str() == Some(&result.path));
-    if let Some(i) = i {
-        files[i]["forked_from"] = result.forked_from.clone().into();
-    } else {
-        let mut entry = Mapping::new();
-        entry.insert("path".into(), result.path.clone().into());
-        entry.insert("forked_from".into(), result.forked_from.clone().into());
-        files.push(entry.into());
+    let row = doc.file_mut(&result.path)?;
+    row.insert("forked_from".into(), result.forked_from.clone().into());
+    // An external deletion may have left metadata at the new copy's path.
+    if let Some(notes) = row.get_mut("notes") {
+        *notes = "".into();
     }
     doc.save(dir, m)
+}
+
+pub fn set_file_notes(
+    root: &Path,
+    number: &str,
+    path: &str,
+    revision: &str,
+    notes: &str,
+) -> Result<Model> {
+    let _lock = lock_library(root)?;
+    let m = details(root, number)?;
+    if revision != m.revision {
+        return Err(revision_conflict(&m));
+    }
+    let dir = model_dir(root, &m)?;
+    let mut doc = Document::read(&dir, &m)?;
+    let target = action_file(&dir, &m, path)?;
+    if target.entry.group != "working" {
+        return Err(AppError::new(
+            "INVALID_PATH",
+            "File notes are only available for working 3MF files.",
+            "只能为 3MF 工作文件添加修改备注。",
+        ));
+    }
+    if notes == target.entry.notes {
+        return Ok(m);
+    }
+    doc.file_mut(path)?.insert("notes".into(), notes.into());
+    doc.save(&dir, &m)?;
+    refresh_model(root, number)
 }
 
 pub fn update(root: &Path, number: &str, p: Patch) -> Result<Model> {
@@ -961,6 +1028,87 @@ pub(crate) mod tests {
             fork(tmp.path(), "034", req).unwrap_err().code,
             "TARGET_EXISTS"
         );
+    }
+
+    #[test]
+    fn working_notes_survive_rebuild_and_stay_with_each_copy() {
+        let (tmp, dir) = fixture();
+        let root = tmp.path();
+        let path = "X2D/versions/test.3mf";
+        fs::create_dir_all(dir.join("X2D/versions")).unwrap();
+        fs::copy(dir.join(ORIGINAL), dir.join(path)).unwrap();
+        set_file_notes(root, "034", path, "missing", "").unwrap();
+        assert!(!dir.join("model.yaml").exists());
+        let note = "孔径 +0.3 mm\n# PETG: \"蓝色\"";
+        let first = set_file_notes(root, "034", path, "missing", note).unwrap();
+        let same = set_file_notes(root, "034", path, &first.revision, note).unwrap();
+        assert_eq!(same.revision, first.revision);
+        let mut copy = request("working/test.3mf");
+        copy.source = path.into();
+        fork(root, "034", copy.clone()).unwrap();
+        let lib = crate::scan::rebuild(root).unwrap();
+        let model = lib.find("034").unwrap();
+        let source = model.find(path).unwrap();
+        assert_eq!(source.notes, note);
+        assert!(source.forked_from.is_empty());
+        let target = model.find(&copy.target).unwrap();
+        assert!(target.notes.is_empty());
+        assert_eq!(target.forked_from, path);
+        let updated = set_file_notes(root, "034", &copy.target, &model.revision, "new").unwrap();
+        assert_eq!(updated.find(path).unwrap().notes, note);
+        assert_eq!(updated.find(&copy.target).unwrap().notes, "new");
+        // A new Fork reusing an externally vacated name starts clean.
+        fs::rename(dir.join(&copy.target), dir.join("moved.3mf")).unwrap();
+        fork(root, "034", copy.clone()).unwrap();
+        let updated = details(root, "034").unwrap();
+        assert!(updated.find(&copy.target).unwrap().notes.is_empty());
+        assert!(updated.find("moved.3mf").unwrap().notes.is_empty());
+        assert_eq!(updated.find(path).unwrap().notes, note);
+    }
+
+    #[test]
+    fn file_notes_preserve_handwritten_metadata_and_ignore_nonworking_files() {
+        let (tmp, dir) = fixture();
+        let path = "working/first.3mf";
+        fs::create_dir(dir.join("working")).unwrap();
+        fs::copy(dir.join(ORIGINAL), dir.join(path)).unwrap();
+        fs::write(dir.join("working/print.mp4"), b"movie").unwrap();
+        let yaml = dir.join("model.yaml");
+        let initial = format!(
+            "notes: global\nfiles:\n  - path: {path} # keep\n    forked_from: {ORIGINAL}\n    custom: [one, two]\n  - path: {ORIGINAL}\n    notes: ignored\nextra: true\n"
+        );
+        fs::write(&yaml, &initial).unwrap();
+        let root = tmp.path();
+        let mut model = details(root, "034").unwrap();
+        assert!(model.find(ORIGINAL).unwrap().notes.is_empty());
+        for invalid in [
+            ORIGINAL,
+            "working/print.mp4",
+            "working/../other.3mf",
+            "working/missing.3mf",
+        ] {
+            assert!(set_file_notes(root, "034", invalid, &model.revision, "x").is_err());
+        }
+        assert_eq!(fs::read_to_string(&yaml).unwrap(), initial);
+        for notes in ["配色 #1\n第二行", "updated", ""] {
+            model = set_file_notes(root, "034", path, &model.revision, notes).unwrap();
+            assert_eq!(model.notes, "global");
+            assert_eq!(model.find(path).unwrap().forked_from, ORIGINAL);
+            assert_eq!(model.find(path).unwrap().notes, notes);
+        }
+        let text = fs::read_to_string(&yaml).unwrap();
+        assert!(text.contains("# keep") && text.contains("custom: [one, two]"));
+        assert!(text.contains("notes: ignored") && text.contains("extra: true"));
+        // Appending to a block list creates a flow mapping inside that list.
+        let target = "working/appended.3mf";
+        let copy = fork(root, "034", request(target)).unwrap();
+        assert!(copy.warnings.is_empty(), "{copy:?}");
+        let revision = details(root, "034").unwrap().revision;
+        let saved = set_file_notes(root, "034", target, &revision, "separate").unwrap();
+        let file = saved.find(target).unwrap();
+        assert_eq!(file.notes, "separate");
+        assert_eq!(file.forked_from, ORIGINAL);
+        assert!(fs::read_to_string(yaml).unwrap().contains("# keep"));
     }
 
     #[test]

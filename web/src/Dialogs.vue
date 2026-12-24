@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Star,
   Image,
+  PencilLine,
   Trash2,
 } from 'lucide-vue-next'
 import {
@@ -67,6 +68,7 @@ const titles = computed(() => ({
   fork: t('dialogForkTitle'),
   view: base(f?.path || ''),
   info: t('dialogFileTitle'),
+  'file-notes': t(f?.notes ? 'editFileNotes' : 'addFileNotes'),
   trash: t('deleteWorking'),
   created: t('dialogCopyCreated'),
   '': '',
@@ -79,7 +81,7 @@ const libraryStats = computed(() =>
 )
 const dismiss = () => {
   if (busy.value) return
-  if (panel.value === 'trash') show('info', m, f)
+  if (panel.value === 'trash' || panel.value === 'file-notes') show('info', m, f)
   else close()
 }
 onMounted(() => dialog.value?.showModal())
@@ -202,6 +204,20 @@ function fork() {
 }
 function setField(changes: Partial<Model>) {
   writable(() => run(() => patch(m, changes)), m)
+}
+const fileNotes = ref(f?.notes ?? '')
+function saveFileNotes() {
+  if (f.group !== 'working' || m.read_only) return
+  run(async () => {
+    const result = await api<Model>(endpoint(m) + '/file-notes', {
+      path: f.path,
+      revision: m.revision,
+      notes: fileNotes.value,
+    })
+    await refresh()
+    close()
+    notify(result.warnings?.join(' · ') || t('saved'))
+  })
 }
 function trashWorking() {
   if (panel.value !== 'trash' || f.group !== 'working' || m.read_only) return
@@ -432,6 +448,10 @@ function trashWorking() {
             ><dt>{{ t('dialogPlates') }}</dt>
             <dd>{{ t('plateCount', { count: f.plates.length }) }}</dd></template
           >
+          <template v-if="f.group === 'working' && f.notes">
+            <dt>{{ t('fileNotes') }}</dt>
+            <dd class="file-notes">{{ f.notes }}</dd>
+          </template>
         </dl>
         <div class="actions">
           <template v-if="f.group === 'working'">
@@ -444,6 +464,15 @@ function trashWorking() {
             </button>
           </template>
           <button @click="launch(m, 'reveal', f.path)"><FolderOpen />{{ t('revealFile') }}</button>
+          <button
+            v-if="f.group === 'working'"
+            data-testid="edit-file-notes"
+            :disabled="busy || m.read_only"
+            :title="m.read_only ? t('readOnly') : undefined"
+            @click="writable(() => show('file-notes', m, f), m)"
+          >
+            <PencilLine />{{ titles['file-notes'] }}
+          </button>
           <button
             v-if="f.group === 'working'"
             @click="setField({ preferred: m.preferred === f.path ? '' : f.path })"
@@ -469,6 +498,35 @@ function trashWorking() {
           </div>
         </div>
       </template>
+      <form v-else-if="panel === 'file-notes' && f.group === 'working'" @submit.prevent="saveFileNotes">
+        <div class="inset">
+          <strong
+            ><bdi>{{ f.path }}</bdi></strong
+          >
+        </div>
+        <label>
+          {{ t('fileNotes') }}
+          <textarea
+            v-model="fileNotes"
+            data-testid="file-notes"
+            :placeholder="t('fileNotesHint')"
+            :disabled="busy"
+            rows="5"
+            autofocus
+          ></textarea>
+        </label>
+        <p v-if="f.notes" class="dim">{{ t('clearFileNotes') }}</p>
+        <footer>
+          <button type="button" class="outline" :disabled="busy" @click="dismiss">{{ t('cancel') }}</button>
+          <button
+            class="primary"
+            data-testid="save-file-notes"
+            :disabled="busy || fileNotes === (f.notes ?? '')"
+          >
+            {{ t('dialogSave') }}
+          </button>
+        </footer>
+      </form>
       <template v-else-if="panel === 'trash' && f.group === 'working'">
         <div class="inset" id="trash-target">
           <strong
@@ -480,6 +538,7 @@ function trashWorking() {
           <p>{{ t('trashHint') }}</p>
           <p v-if="m.preferred === f.path">{{ t('trashPreferred') }}</p>
           <p v-if="m.cover === f.path">{{ t('trashCover') }}</p>
+          <p v-if="f.notes">{{ t('trashFileNotes') }}</p>
         </div>
         <footer class="trash-actions">
           <button

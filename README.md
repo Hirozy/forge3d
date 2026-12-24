@@ -77,6 +77,12 @@ Click a project thumbnail to browse its plate previews. When a project includes 
 
 Forge3D sends only working copies to either slicer. The gallery's **Open preferred** shortcut uses Bambu Studio. File permissions stay unchanged, so you can still overwrite an original if you open it directly from Finder or File Explorer. **Fork copies only what you have saved to disk.** To keep the current version, fork it before overwriting the working copy. Forge3D has no automatic snapshots or rollback.
 
+## Record changes to a working file
+
+Click a working filename or its **…** button and select **Add change notes**. Describe what you changed, such as “Enlarged the mounting holes by 0.2 mm and switched to PETG.” The file list shows the first two lines. Click the preview to read or edit the full text. To remove the notes, clear the field and save.
+
+Each working copy in `working/` or `X2D/` has its own notes in `model.yaml`. Saving the project in a slicer keeps its notes. A new fork starts with empty notes. Deleting the file through Forge3D clears its notes, even if you later restore the 3MF from the system trash.
+
 ## Delete a working file
 
 Close the project in your slicer first. On the model page, click the working filename or its **…** button, then choose **Delete working file**. Check the relative path and confirm **Move to Trash** on macOS or **Move to Recycle Bin** on Windows. Only `.3mf` files in `working/` or the legacy `X2D/` folder qualify. Originals, attachments, and other copies stay in place.
@@ -142,7 +148,7 @@ Each model occupies a directory directly under the library root. Its name starts
 | Other subdirectories | Projects appear under Other projects |
 | Images and videos anywhere in the model directory, including `assets/` | Attachments |
 | `assets/` | Uploaded files and other supported attachments |
-| `model.yaml` | User metadata, the preferred file, and fork origins, saved as needed |
+| `model.yaml` | Model metadata, the preferred file, fork origins, and working file notes |
 
 Use forward slashes for paths inside a model, such as `working/Color test.3mf`, in YAML, the CLI, MCP, and HTTP on both platforms. Windows skips reparse points such as junctions and rejects reserved names and alternate data streams. The first Windows edit creates a hidden `.forge3d-write.lock` file at the library root. It can stay there after the program exits.
 
@@ -166,6 +172,7 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 | Search or get details | `search_models`, `get_model` | `GET /models?query=034`, `GET /models/{n}` |
 | Edit metadata or set a preferred file | `update_model`, `set_preferred_file` | `PATCH /models/{n}` |
 | Fork a project | `fork_file` | `POST /models/{n}/fork` |
+| Set or clear working file notes | `set_file_notes` | `POST /models/{n}/file-notes` |
 | Move a working file to the system trash | — | `POST /models/{n}/trash` |
 | Open or reveal a file | `open_file`, `reveal_file` | `POST /models/{n}/open`, `POST /models/{n}/reveal` |
 | Rebuild the index | — | `POST /scan` with `{"rebuild":true}` |
@@ -179,7 +186,11 @@ Build the index before using HTTP to import projects, upload attachments, edit m
 
 For `/trash`, send the file's `path`, `modified`, and `size` together with the model's `revision` as JSON. If the server returns `FILE_CHANGED` or `METADATA_CONFLICT`, fetch the details again and ask the user to confirm the new values. A successful response with warnings means the file has already moved. Check the warnings before taking further action.
 
-To update metadata or change the preferred file, include the `revision` returned by the model details request. If you receive `METADATA_CONFLICT`, reload the details and merge your changes.
+To update metadata, file notes, or the preferred file, include the `revision` returned by the model details request. If you receive `METADATA_CONFLICT`, reload the details and merge your changes.
+
+For MCP, call `get_model` and find the working file by its relative `path`. Its optional `files[].notes` field describes the changes to that copy. Call `set_file_notes` with `number`, `path`, `revision`, and `notes`. Pass `""` to clear the notes. The response contains the updated model and revision. The top-level `notes` field belongs to the whole model and is edited with `update_model`.
+
+HTTP accepts the same fields with the model number in the URL. For the CLI, copy the current revision from `forge3d model get 034 --json` and use `forge3d file notes 034 --path "working/Color test.3mf" --revision "<revision>" --notes "Changed the handle to blue PETG"`.
 
 To select OrcaSlicer, use `--slicer orca` with `file open` or `file fork --after open`. For example, `forge3d file open 034 --path "working/Color test.3mf" --slicer orca` opens an existing copy. The corresponding HTTP and MCP operations accept `"slicer": "orca"` or `"slicer": "bambu"` (default).
 

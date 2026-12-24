@@ -77,6 +77,12 @@ orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
 
 无论选择哪款切片软件，Forge3D 都只会用它打开工作副本。图库的「打开推荐」默认使用 Bambu Studio。Forge3D 不修改原件的系统权限。通过 Finder 或文件资源管理器自行打开原件后仍可覆盖它。**Fork 只复制已经保存到磁盘的内容。** 覆盖工作文件前若要保留旧版，请先创建副本。程序没有自动快照或回滚功能。
 
+## 记录工作文件的改动
+
+点击工作文件名或旁边的「…」，选择「添加文件备注」，写下这份副本改了什么，例如「安装孔扩大 0.2 mm，耗材改为 PETG」。文件列表显示前两行，点击备注可查看全文或编辑。清空内容并保存即可移除备注。
+
+`working/` 和 `X2D/` 中的工作文件各有独立的备注，保存在 `model.yaml` 中。在切片软件中保存同一文件后，备注仍会保留。新 Fork 的副本从空备注开始。通过 Forge3D 删除工作文件时，备注也会清除，之后从系统废纸篓或回收站还原 3MF 时无法恢复备注。
+
 ## 删除工作文件
 
 先在切片软件中关闭工程。在模型详情页点击工作文件名或旁边的「…」，选择「删除工作文件」。核对相对路径后，在 macOS 上点击「移到废纸篓」，在 Windows 上点击「移到回收站」。只能删除 `working/` 或旧版 `X2D/` 目录中的 `.3mf` 文件。原始文件、附件和其他副本都保留。
@@ -142,7 +148,7 @@ CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用�
 | 其他子目录 | 工程归入「其他工程」 |
 | 模型目录及其子目录（包括 `assets/`）中的图片和视频 | 附件 |
 | `assets/` | 网页上传的文件和其他受支持的附件 |
-| `model.yaml` | 按需保存人工信息、推荐文件和 Fork 来源 |
+| `model.yaml` | 保存模型信息、推荐文件、Fork 来源和工作文件备注 |
 
 在两个系统上，YAML、CLI、MCP 和 HTTP 中的模型内路径都用正斜杠分隔，例如 `working/配色试验.3mf`。Windows 会跳过目录联接等重解析点，拒绝保留设备名和备用数据流。首次在 Windows 上编辑模型库时，程序会在库根目录创建隐藏文件 `.forge3d-write.lock`，用于协调多个进程的写入。退出后可保留该文件。
 
@@ -166,6 +172,7 @@ args = ["mcp"]
 | 搜索、查看详情 | `search_models`、`get_model` | `GET /models?query=034`、`GET /models/{n}` |
 | 编辑、设置推荐 | `update_model`、`set_preferred_file` | `PATCH /models/{n}` |
 | 创建副本 | `fork_file` | `POST /models/{n}/fork` |
+| 设置或清空工作文件备注 | `set_file_notes` | `POST /models/{n}/file-notes` |
 | 将工作文件移到系统废纸篓或回收站 | — | `POST /models/{n}/trash` |
 | 打开、定位 | `open_file`、`reveal_file` | `POST /models/{n}/open`、`POST /models/{n}/reveal` |
 | 重建索引 | — | `POST /scan`，传 `{"rebuild":true}` |
@@ -179,7 +186,11 @@ args = ["mcp"]
 
 调用 `/trash` 时，将文件的 `path`、`modified`、`size` 和模型的 `revision` 放入 JSON 请求体。收到 `FILE_CHANGED` 或 `METADATA_CONFLICT` 时，重新读取详情并请用户确认。成功响应中若有警告，说明文件已移走，请按提示处理，避免重复提交。
 
-更新模型信息或推荐文件时，传回详情中的 `revision`。遇到 `METADATA_CONFLICT` 时，重新读取详情并合并修改。
+更新模型信息、文件备注或推荐文件时，传回详情中的 `revision`。遇到 `METADATA_CONFLICT` 时，重新读取详情并合并修改。
+
+通过 MCP 调用 `get_model`，按相对路径 `path` 找到工作文件。可选字段 `files[].notes` 记录这份副本的改动。调用 `set_file_notes` 时传入 `number`、`path`、`revision` 和 `notes`，将 `notes` 设为 `""` 即可清空。成功后返回更新后的模型和新版本号。顶层 `notes` 是整个模型的备注，由 `update_model` 更新。
+
+HTTP 接口使用相同字段，模型编号放在 URL 中。使用 CLI 时，先从 `forge3d model get 034 --json` 复制当前的 `revision`，再执行 `forge3d file notes 034 --path "working/配色试验.3mf" --revision "<revision>" --notes "手柄改为蓝色 PETG"`。
 
 要指定 OrcaSlicer，在 `file open` 或 `file fork --after open` 命令中加上 `--slicer orca`。例如，`forge3d file open 034 --path "working/配色试验.3mf" --slicer orca` 会打开已有副本。对应的 HTTP 和 MCP 接口接受 `"slicer": "orca"` 或 `"slicer": "bambu"`，默认使用 Bambu Studio。
 

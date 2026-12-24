@@ -113,6 +113,8 @@ pub struct FileEntry {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub forked_from: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub warning: String,
     #[serde(skip)]
     pub zh_warning: String,

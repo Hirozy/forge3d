@@ -20,6 +20,7 @@ import {
   Maximize2,
   Plus,
   FileText,
+  StickyNote,
   Download,
 } from 'lucide-vue-next'
 import {
@@ -184,6 +185,14 @@ function inspect(f: Entry) {
                 <div class="dim" v-if="f.forked_from" :title="f.forked_from">
                   {{ t('forkedFrom', { name: base(f.forked_from) }) }}
                 </div>
+                <button
+                  v-if="g.key === 'working' && f.notes"
+                  class="file-notes-preview"
+                  :title="t('fileNotes')"
+                  @click="show('info', model, f)"
+                >
+                  <StickyNote :size="14" /><span>{{ f.notes }}</span>
+                </button>
                 <p v-if="f.warning" class="accent">{{ f.warning }}</p>
               </div>
               <div class="file-actions">

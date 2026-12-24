@@ -14,6 +14,7 @@ export interface Entry {
   has_cover?: boolean
   pictures?: number
   forked_from?: string
+  notes?: string
   warning?: string
 }
 export interface Model {
@@ -214,6 +215,7 @@ export type Panel =
   | 'created'
   | 'view'
   | 'info'
+  | 'file-notes'
   | 'trash'
   | ''
 export const panel = ref<Panel>('')

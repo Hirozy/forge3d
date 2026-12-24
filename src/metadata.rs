@@ -130,7 +130,7 @@ pub fn parse_model_metadata(data: &[u8]) -> Result<Mapping> {
     if let Some(files) = doc.get("files").filter(|v| !v.is_null()) {
         for file in files.as_sequence().ok_or_else(|| invalid_field("files"))? {
             if !file.is_mapping()
-                || ["path", "forked_from"]
+                || ["path", "forked_from", "notes"]
                     .iter()
                     .any(|key| file.get(*key).is_some_and(|v| !is_scalar(v)))
             {
