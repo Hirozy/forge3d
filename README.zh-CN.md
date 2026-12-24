@@ -22,7 +22,7 @@ New-Item -ItemType Directory -Force "$env:USERPROFILE\Forge3D" | Out-Null
 .\forge3d.exe serve
 ```
 
-`forge3d server` 是 `forge3d serve` 的别名。打开[本机图库](http://127.0.0.1:7331/)。服务只监听本机回环地址。端口被占用时，可在启动命令末尾加上 `--port 0` 自动选择空闲端口，再打开终端显示的地址。按 `Ctrl+C` 停止服务。
+打开[本机图库](http://127.0.0.1:7331/)。服务只监听本机回环地址。端口被占用时，可在启动命令末尾加上 `--port 0` 自动选择空闲端口，再打开终端显示的地址。按 `Ctrl+C` 停止服务。
 
 **首次打开未建索引的库时，网页仅预览。** 确认目录后再选择「建立索引」。此操作创建 `.forge3d/library.db`，不移动原件，也不批量生成 `model.yaml`。已有索引的库会自动刷新。
 

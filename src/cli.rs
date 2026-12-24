@@ -49,7 +49,6 @@ enum CliCommand {
 #[derive(Subcommand)]
 enum Command {
     /// Serve the web app on 127.0.0.1.
-    #[command(visible_alias = "server")]
     Serve {
         #[arg(long, default_value_t = 7331)]
         port: u16,

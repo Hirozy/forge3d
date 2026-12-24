@@ -22,7 +22,7 @@ New-Item -ItemType Directory -Force "$env:USERPROFILE\Forge3D" | Out-Null
 .\forge3d.exe serve
 ```
 
-`forge3d server` is an alias for `forge3d serve`. Open the [local gallery](http://127.0.0.1:7331/). The server listens only on the loopback address. If the port is in use, append `--port 0` to pick a free port and open the address printed in the terminal. Press `Ctrl+C` to stop the server.
+Open the [local gallery](http://127.0.0.1:7331/). The server listens only on the loopback address. If the port is in use, append `--port 0` to pick a free port and open the address printed in the terminal. Press `Ctrl+C` to stop the server.
 
 **An unindexed library opens in preview mode.** Check the directory before selecting **Build index**. This creates `.forge3d/library.db` without moving originals or generating `model.yaml` files for every model. Forge3D automatically refreshes indexed libraries.
 

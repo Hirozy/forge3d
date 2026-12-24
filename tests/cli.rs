@@ -59,21 +59,19 @@ fn json_failure(home: &Path, args: &[&str], code: &str) -> Value {
 }
 
 #[test]
-fn server_is_an_alias_and_cli_errors_are_readable_by_default() {
+fn server_is_rejected_with_a_readable_suggestion_for_serve() {
     let temp = tempdir().unwrap();
     let home = temp.path();
     let serve = invoke(home, &["serve", "--help"]);
-    let server = invoke(home, &["server", "--help"]);
-    assert!(serve.status.success() && server.status.success());
-    assert_eq!(serve.stdout, server.stdout);
-    assert!(String::from_utf8(server.stdout).unwrap().contains("--port"));
+    assert!(serve.status.success());
+    assert!(String::from_utf8(serve.stdout).unwrap().contains("--port"));
 
-    let typo = failure(home, &["serv"]);
-    assert!(typo.starts_with("error: unrecognized subcommand 'serv'"));
-    assert!(typo.contains("tip:") && typo.contains("serve"));
+    let typo = failure(home, &["server"]);
+    assert!(typo.starts_with("error: unrecognized subcommand 'server'"));
+    assert!(typo.contains("tip:") && typo.contains("'serve'"));
     assert!(typo.contains("\nUsage:") && !typo.contains("\\n"));
-    assert_eq!(failure(home, &["serv", "--", "--json"]), typo);
-    for args in [["--json", "serv"], ["serv", "--json"]] {
+    assert_eq!(failure(home, &["server", "--", "--json"]), typo);
+    for args in [["--json", "server"], ["server", "--json"]] {
         let err = json_failure(home, &args, "INVALID_ARGUMENT");
         assert_eq!(err["message"], typo.trim());
     }
