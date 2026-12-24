@@ -8,7 +8,7 @@ Forge3D 在 Mac 上管理本地 3MF 模型库。按封面、名称或编号找�
 
 模型库目录必须存在。程序依次采用 `--root`、`~/.config/forge3d/config.yaml` 中的 `root` 和默认目录 `~/Forge3D`。需要创建默认目录时，运行 `mkdir -p "$HOME/Forge3D"`。例如，模型存放在 `~/Forge3D/Models` 时，可在配置文件中填写 `root: ~/Forge3D/Models`，也可运行 `./forge3d --root "$HOME/Forge3D/Models" serve`。启动时不会改写配置或迁移文件。
 
-已有 `forge3d` 可执行文件时，直接在它所在的目录运行 `./forge3d serve`。从源码构建需要 macOS 命令行开发工具、[go.mod](go.mod) 指定的 Go 版本或更高版本、Node.js 22.12 及以上版本和 npm。在项目根目录运行以下命令。
+已有 `forge3d` 可执行文件时，直接在它所在的目录运行 `./forge3d serve`。从源码构建需要 macOS 命令行开发工具、通过 rustup 安装的稳定版 Rust、Node.js 22.12 及以上版本和 npm。在项目根目录运行以下命令。
 
 ```sh
 make build
@@ -17,7 +17,9 @@ make build
 
 打开[本机图库](http://127.0.0.1:7331/)。服务只监听本机回环地址。端口被占用时可改用 `./forge3d serve --port 7332`。在终端按 `Ctrl+C` 停止服务。
 
-构建后的 `forge3d` 已包含网页资源，无需单独启动前端。若要从任意目录运行，可将它复制到 `PATH` 中的目录，例如 `~/.local/bin/`，然后运行 `forge3d serve`。
+项目通过 [rust-toolchain.toml](rust-toolchain.toml) 选择稳定版 Rust。Cargo 会在需要时运行 `npm ci` 安装前端依赖，再用 Vite 构建 Vue 界面。也可以直接运行 `cargo build --release --locked`，生成的文件位于 `target/release/forge3d`。
+
+构建后的 `forge3d` 已包含网页资源和 SQLite，无需单独启动前端。若要从任意目录运行，可将它复制到 `PATH` 中的目录，例如 `~/.local/bin/`，然后运行 `forge3d serve`。
 
 `forge3d serve` 和 `forge3d mcp` 默认以 `~/Forge3D` 为工作目录。如果该目录不存在，进程沿用启动时所在的目录。CLI 导入文件的相对路径始终以调用命令时的目录为准。
 
@@ -61,7 +63,7 @@ demo=$(mktemp -d)
 ./forge3d --root "$demo" serve --port 7332
 ```
 
-CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用导入、Fork 或更新命令也会写文件。`library scan --dry-run` 只预览，`library scan` 建立或刷新索引。运行 `./forge3d --help` 查看全部命令。
+CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用导入、Fork 或更新命令也会写文件。`library scan --dry-run` 只预览，`library scan` 建立或刷新索引。运行 `./forge3d --help` 查看命令列表。要了解某条命令的选项，可在命令后加 `--help`，例如 `./forge3d model update --help`。
 
 ## 目录与备份
 
@@ -111,7 +113,7 @@ Fork 使用模型内的相对路径 `source` 和 `target`。可选参数 `after`
 
 ## 开发与验证
 
-运行 `make test` 检查前端类型和构建结果，执行 Go 竞态测试和 `go vet` 静态检查。文件写入测试使用临时目录，调用 macOS 应用的测试使用替身。修改前端后重新执行 `make build`，再重启服务，让可执行文件使用最新的网页资源。
+运行 `make test` 检查 Rust 代码格式、执行单元测试和集成测试，并运行 Clippy 静态检查。前端源码有改动时，Cargo 会自动检查前端类型并构建网页。要单独构建前端，可运行 `make ui`。文件写入测试使用临时目录，调用 macOS 应用的测试使用替身。修改前端后重新执行 `make build`，再重启服务，让可执行文件使用最新的网页资源。
 
 运行 `make smoke` 可在临时库中使用无头 Chromium 验证中英文界面的桌面和手机布局。测试会检查切换语言和保存偏好设置的效果，并验证搜索、建索引、Fork、另存为、编辑信息、收藏和导入流程。测试会自行启动本机服务，结束后关闭并清理临时库。若缺少对应的 Chromium，先运行 `make build`，再运行 `web/node_modules/.bin/playwright-core install chromium`。
 

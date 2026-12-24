@@ -1,0 +1,191 @@
+// Exercise the packaged CLI as a child process. Isolate HOME, the library
+// and the launch directory so these tests cannot target a real model.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Output},
+};
+use tempfile::tempdir;
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+fn invoke(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_forge3d"))
+        .env("HOME", home)
+        .env("LC_ALL", "zh_CN.UTF-8")
+        .current_dir(home)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn success(home: &Path, args: &[&str]) -> Value {
+    let out = invoke(home, args);
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn failure(home: &Path, args: &[&str], code: &str) -> Value {
+    let out = invoke(home, args);
+    assert!(!out.status.success(), "{args:?}");
+    assert!(out.stdout.is_empty());
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["code"], code, "{err}");
+    err
+}
+
+#[test]
+fn defaults_config_and_english_messages() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let help = invoke(home, &["--help"]);
+    assert!(help.status.success());
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("Local 3MF library")
+    );
+    let workspace = home.join("Forge3D");
+    failure(home, &["model", "list"], "NOT_FOUND");
+    assert!(!workspace.exists());
+    fs::create_dir(&workspace).unwrap();
+    let lib = success(home, &["library", "scan", "--json", "--dry-run"]);
+    assert_eq!(lib["root"], workspace.to_str().unwrap());
+    assert!(!workspace.join(".forge3d").exists());
+
+    let config = home.join(".config/forge3d/config.yaml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "root: ~/自定义\n").unwrap();
+    let custom = home.join("自定义");
+    fs::create_dir_all(custom.join("034.Sample")).unwrap();
+    let list = success(home, &["--json", "model", "list"]);
+    assert_eq!(list["root"], custom.to_str().unwrap());
+    assert_eq!(list["models"][0]["number"], "034");
+    let list = invoke(home, &["model", "list"]);
+    assert_eq!(
+        String::from_utf8(list.stdout).unwrap(),
+        "034  Sample  (0)\n1 model, 0 projects\n"
+    );
+    let err = failure(home, &["model", "get", "999"], "NOT_FOUND");
+    assert_eq!(err["message"], "Model 999 was not found.");
+    failure(
+        home,
+        &["model", "prefer", "034", "--revision", "abc"],
+        "INVALID_ARGUMENT",
+    );
+    failure(
+        home,
+        &["library", "import-org", "--dry-run", "--apply"],
+        "INVALID_ARGUMENT",
+    );
+
+    fs::write(&config, "root: [\n").unwrap();
+    let err = failure(home, &["model", "list"], "INVALID_CONFIG");
+    assert!(err["message"].as_str().unwrap().contains("configuration"));
+    let override_lib = success(home, &["model", "list", "--root", "Forge3D", "--json"]);
+    assert_eq!(override_lib["models"], json!([]));
+}
+
+#[test]
+fn import_fork_and_patch_with_explicit_clears() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    fs::create_dir(home.join("Forge3D")).unwrap();
+    let original = home.join("A + B.3mf");
+    let mut zip = ZipWriter::new(fs::File::create(&original).unwrap());
+    zip.start_file("3D/3dmodel.model", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"<model><resources/></model>").unwrap();
+    zip.finish().unwrap();
+    let bytes = fs::read(&original).unwrap();
+    let call = |args: &[&str]| success(home, args);
+    let model = call(&["model", "import", "--name", "测试", "A + B.3mf", "--json"]);
+    assert_eq!(model["number"], "001");
+    let target = "working/副本.3mf";
+    let fork = [
+        "file",
+        "fork",
+        "001",
+        "--source",
+        "originals/A + B.3mf",
+        "--target",
+        target,
+        "--json",
+    ];
+    let copy = call(&fork);
+    assert_eq!(copy["path"], target);
+    assert_eq!(copy["after_status"], "none");
+    assert_eq!(
+        failure(home, &fork, "TARGET_EXISTS")["suggestion"],
+        "working/副本 (2).3mf"
+    );
+    let info = call(&["model", "get", "001", "--json"]);
+    let update = [
+        "model",
+        "update",
+        "001",
+        "--revision",
+        info["revision"].as_str().unwrap(),
+        "--name",
+        "别名",
+        "--favorite",
+        "--tags",
+        "a, b",
+        "--json",
+    ];
+    let changed = call(&update);
+    assert_eq!(changed["favorite"], true);
+    assert_eq!(changed["tags"], json!(["a", "b"]));
+    failure(home, &update, "METADATA_CONFLICT");
+    let results = call(&["model", "list", "--favorite", "--query", "别名", "--json"]);
+    assert_eq!(results["models"].as_array().unwrap().len(), 1);
+    let preferred = call(&[
+        "model",
+        "prefer",
+        "001",
+        "--revision",
+        changed["revision"].as_str().unwrap(),
+        "--path",
+        target,
+        "--json",
+    ]);
+    assert_eq!(preferred["preferred"], target);
+    let cleared = call(&[
+        "model",
+        "prefer",
+        "001",
+        "--revision",
+        preferred["revision"].as_str().unwrap(),
+        "--clear",
+        "--json",
+    ]);
+    assert_eq!(cleared["preferred"], "");
+    let edited = call(&[
+        "model",
+        "update",
+        "001",
+        "--revision",
+        cleared["revision"].as_str().unwrap(),
+        "--favorite=false",
+        "--tags",
+        "",
+        "--json",
+    ]);
+    assert_eq!(edited["name"], "别名");
+    assert_eq!(edited["favorite"], false);
+    assert_eq!(edited["tags"], json!([]));
+    assert_eq!(fs::read(original).unwrap(), bytes);
+    assert_eq!(
+        fs::read(home.join("Forge3D/001.测试/originals/A + B.3mf")).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        fs::read(home.join("Forge3D/001.测试").join(target)).unwrap(),
+        bytes
+    );
+}

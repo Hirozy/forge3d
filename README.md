@@ -8,7 +8,7 @@ Forge3D manages a local library of 3MF models on macOS. Find a model by its cove
 
 The library directory must already exist. Forge3D uses `--root` first, then `root` in `~/.config/forge3d/config.yaml`, and finally `~/Forge3D`. To create the default directory, run `mkdir -p "$HOME/Forge3D"`. If your models are in `~/Forge3D/Models`, set `root: ~/Forge3D/Models` in the configuration file or run `./forge3d --root "$HOME/Forge3D/Models" serve`. Startup leaves your configuration and file layout unchanged.
 
-If you have the `forge3d` binary, run `./forge3d serve` from its directory. To build from source, install the macOS Command Line Tools, the Go version specified in [go.mod](go.mod) or later, Node.js 22.12 or later, and npm. Run these commands from the project root.
+If you have the `forge3d` binary, run `./forge3d serve` from its directory. To build from source, install the macOS Command Line Tools, stable Rust via rustup, Node.js 22.12 or later, and npm. Run these commands from the project root.
 
 ```sh
 make build
@@ -17,7 +17,9 @@ make build
 
 Open the [local gallery](http://127.0.0.1:7331/). The server listens only on the loopback address. If the port is in use, run `./forge3d serve --port 7332`. Press `Ctrl+C` in the terminal to stop it.
 
-The `forge3d` binary includes the web interface. To run it from any directory, copy it to a directory on your `PATH`, such as `~/.local/bin/`, then run `forge3d serve`.
+The [rust-toolchain.toml](rust-toolchain.toml) file selects stable Rust for this project. Cargo installs the web dependencies with `npm ci` when needed and builds the Vue interface with Vite. Running `cargo build --release --locked` directly produces `target/release/forge3d`.
+
+The binary includes the web interface and SQLite. To run it from any directory, copy it to a directory on your `PATH`, such as `~/.local/bin/`, then run `forge3d serve`.
 
 Both `forge3d serve` and `forge3d mcp` use `~/Forge3D` as their working directory when it exists. Otherwise they keep the directory from which you started them. The CLI resolves relative import paths from the directory where you ran the command.
 
@@ -61,7 +63,7 @@ These commands assume the original is named `Sample.3mf`. If yours has a differe
 ./forge3d --root "$demo" serve --port 7332
 ```
 
-The CLI and MCP server run independently of the web server. Explicit import, fork, and update commands can write files even when the web interface is in preview mode. Use `library scan --dry-run` to preview a scan or `library scan` to build or refresh the index. Run `./forge3d --help` for the full command list.
+The CLI and MCP server run independently of the web server. Explicit import, fork, and update commands can write files even when the web interface is in preview mode. Use `library scan --dry-run` to preview a scan or `library scan` to build or refresh the index. Run `./forge3d --help` to list commands and `./forge3d model update --help` for options on a particular command.
 
 ## Library layout and backups
 
@@ -111,7 +113,7 @@ Omitting `path` when opening a project selects the preferred working copy. If it
 
 ## Development and testing
 
-Run `make test` to type-check and build the web interface, run Go tests with the race detector, and run `go vet`. File-writing tests use temporary directories. Tests for launching macOS applications use stand-ins. After frontend changes, run `make build` and restart the server to load the updated web interface.
+Run `make test` to check Rust formatting, run unit and integration tests, and run Clippy. Cargo type-checks and builds the frontend when its sources change. Run `make ui` to build the frontend on its own. File-writing tests use temporary directories. Tests for launching macOS applications use stand-ins. After frontend changes, run `make build` and restart the server to load the updated web interface.
 
 Run `make smoke` to test English and Chinese desktop and mobile layouts in headless Chromium. The test covers language switching, saved preferences, search, indexing, forks, Save As, metadata edits, favorites, and imports. It starts its own local server and removes its temporary library when done. If Chromium is missing, run `make build`, then `web/node_modules/.bin/playwright-core install chromium`.
 

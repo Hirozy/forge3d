@@ -1,0 +1,1098 @@
+//! Loopback-only HTTP service. The browser can select an indexed relative
+//! path but never passes a local source path to the import or media APIs.
+use crate::{
+    AppError, ForkRequest, Library, Patch, Result, SearchInput, actions, details, image, import,
+    index, launch_result, scan,
+};
+use axum::{
+    Extension, Json, Router,
+    body::{Body, to_bytes},
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use rust_embed::RustEmbed;
+use serde::{Deserialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::{
+    io::SeekFrom,
+    ops::Range,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::watch,
+    task::{JoinSet, spawn_blocking},
+    time,
+};
+use tokio_util::io::ReaderStream;
+
+#[derive(RustEmbed)]
+#[folder = "$OUT_DIR/web/"]
+struct Web;
+
+const UPLOAD_LIMIT: usize = 1 << 30;
+const JSON_LIMIT: usize = 1 << 20;
+
+struct Api {
+    root: PathBuf,
+    port: u16,
+    // Reuse only the file list. Image and open_asset revalidate each file.
+    last: RwLock<Option<Arc<Library>>>,
+}
+type Shared = Arc<Api>;
+
+impl Api {
+    fn remember(&self, library: &Library) {
+        *self.last.write().unwrap() = Some(Arc::new(library.clone()));
+    }
+
+    fn snapshot(&self) -> Result<Arc<Library>> {
+        if let Some(snapshot) = self.last.read().unwrap().as_ref() {
+            return Ok(snapshot.clone());
+        }
+        let library = Arc::new(scan::scan(&self.root, false)?);
+        *self.last.write().unwrap() = Some(library.clone());
+        Ok(library)
+    }
+
+    fn writable(&self) -> Result<()> {
+        if !index::indexed(&self.root) {
+            return Err(AppError::new(
+                "INDEX_REQUIRED",
+                "Read-only preview. Build the index first.",
+                "当前为只读预览，请先建立索引",
+            ));
+        }
+        Ok(())
+    }
+
+    fn invalidate(&self) {
+        *self.last.write().unwrap() = None;
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    spawn_blocking(job).await.map_err(|e| {
+        AppError::new(
+            "IO_ERROR",
+            format!("Background operation failed. {e}"),
+            format!("后台操作失败。{e}"),
+        )
+    })?
+}
+
+async fn refresh_index(api: Shared) {
+    let mut timer = time::interval(Duration::from_secs(3));
+    timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        let api = api.clone();
+        if let Err(e) = blocking(move || {
+            if index::indexed(&api.root) {
+                api.remember(&scan::scan(&api.root, true)?);
+            }
+            Ok(())
+        })
+        .await
+        {
+            eprintln!("Could not refresh the index. {e}");
+        }
+    }
+}
+
+pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
+    let dir = root.clone();
+    let initial = blocking(move || scan::scan(&dir, false)).await?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    let addr = listener.local_addr()?;
+    let api = Arc::new(Api {
+        root,
+        port: addr.port(),
+        last: RwLock::new(Some(Arc::new(initial))),
+    });
+    let app = router(api.clone());
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut clients = JoinSet::new();
+    let (stop, _) = watch::channel(());
+    let refresh = tokio::spawn(refresh_index(api.clone()));
+    eprintln!("Forge3D  http://{addr}/\n{}", api.root.display());
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    loop {
+        tokio::select! {
+            _ = terminate.recv() => break,
+            _ = &mut interrupt => break,
+            Some(_) = clients.join_next() => {},
+            incoming = listener.accept() => {
+                let (socket, _) = incoming?;
+                let service = TowerToHyperService::new(app.clone());
+                let mut shutdown = stop.subscribe();
+                clients.spawn(async move {
+                    let conn = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(5))
+                        .max_header_size(64 << 10)
+                        .serve_connection(TokioIo::new(socket), service);
+                    tokio::pin!(conn);
+                    tokio::select! {
+                        _ = &mut conn => {},
+                        _ = shutdown.changed() => {
+                            conn.as_mut().graceful_shutdown();
+                            let _ = conn.await;
+                        }
+                    }
+                });
+            }
+        }
+    }
+    refresh.abort();
+    drop(stop);
+    let _ = time::timeout(Duration::from_secs(10), async {
+        while clients.join_next().await.is_some() {}
+    })
+    .await;
+    Ok(())
+}
+
+fn router(api: Shared) -> Router {
+    Router::new()
+        .route("/api/v1/models", get(models))
+        .route("/api/v1/models/{number}", get(model).patch(update))
+        .route("/api/v1/models/{number}/image", get(media))
+        .route("/api/v1/models/{number}/video", get(media))
+        .route("/api/v1/models/{number}/open", post(launch))
+        .route("/api/v1/models/{number}/reveal", post(launch))
+        .route("/api/v1/models/{number}/fork", post(fork))
+        .route(
+            "/api/v1/models/import",
+            post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
+        )
+        .route("/api/v1/scan", post(rescan))
+        .route("/api/v1/import-org", post(import_org))
+        .fallback(get(static_asset))
+        .layer(middleware::from_fn_with_state(api.clone(), guard))
+        .with_state(api)
+}
+
+async fn static_asset(uri: Uri) -> Response {
+    let path = match uri.path() {
+        "/" => "index.html",
+        p => p.trim_start_matches('/'),
+    };
+    match Web::get(path) {
+        Some(asset) => {
+            let mime = mime_guess::from_path(path).first_or_octet_stream();
+            (
+                [(header::CONTENT_TYPE, mime.as_ref())],
+                asset.data.into_owned(),
+            )
+                .into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Language(bool);
+
+fn response_language(value: &str) -> bool {
+    let mut best = 0.0;
+    let mut chinese = false;
+    for part in value.split(',') {
+        let mut fields = part.trim().split(';');
+        let base = fields
+            .next()
+            .unwrap_or("")
+            .trim()
+            .split('-')
+            .next()
+            .unwrap_or("");
+        if !base.eq_ignore_ascii_case("zh") && !base.eq_ignore_ascii_case("en") {
+            continue;
+        }
+        let q = match fields.next() {
+            None => 1.0,
+            Some(field) => field
+                .trim()
+                .strip_prefix("q=")
+                .and_then(|n| n.parse::<f32>().ok())
+                .unwrap_or(0.0),
+        };
+        if q > best && q <= 1.0 {
+            best = q;
+            chinese = base.eq_ignore_ascii_case("zh");
+        }
+    }
+    chinese
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let status = match self.code.as_str() {
+            "NOT_FOUND" => StatusCode::NOT_FOUND,
+            "FORBIDDEN" => StatusCode::FORBIDDEN,
+            "INDEX_REQUIRED" | "AMBIGUOUS" | "TARGET_EXISTS" | "METADATA_CONFLICT"
+            | "NO_PREFERRED_FILE" => StatusCode::CONFLICT,
+            "IO_ERROR" => StatusCode::INTERNAL_SERVER_ERROR,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        // The request middleware chooses a language after handler completion.
+        (Extension(self), status).into_response()
+    }
+}
+
+async fn guard(State(api): State<Shared>, mut request: Request, next: Next) -> Response {
+    let h = request.headers();
+    let host = h
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let port = if api.port == 80 {
+        String::new()
+    } else {
+        format!(":{}", api.port)
+    };
+    let local = h.get_all(header::HOST).iter().count() == 1
+        && (host == format!("127.0.0.1{port}") || host == format!("localhost{port}"));
+    let same_origin = h
+        .get_all(header::ORIGIN)
+        .iter()
+        .all(|v| v == format!("http://{host}").as_str());
+    let read = matches!(*request.method(), Method::GET | Method::HEAD);
+    let zh = response_language(
+        h.get(header::ACCEPT_LANGUAGE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+    );
+    let is_api = request.uri().path().starts_with("/api/");
+    // No CORS. Third-party pages cannot send this custom header without a
+    // preflight, and the exact Host check prevents DNS rebinding.
+    let mut response =
+        if !local || !same_origin || (!read && !h.get("x-forge3d").is_some_and(|v| v == "1")) {
+            AppError::new(
+                "FORBIDDEN",
+                "Use the local Forge3D page for this action.",
+                "请从本机 Forge3D 页面操作",
+            )
+            .into_response()
+        } else {
+            request.extensions_mut().insert(Language(zh));
+            next.run(request).await
+        };
+    if let Some(error) = response.extensions_mut().remove::<AppError>() {
+        response = (response.status(), Json(error.localized(zh))).into_response();
+    }
+    let h = response.headers_mut();
+    if is_api {
+        h.insert(header::VARY, HeaderValue::from_static("Accept-Language"));
+        h.insert(
+            header::CONTENT_LANGUAGE,
+            HeaderValue::from_static(if zh { "zh-CN" } else { "en" }),
+        );
+        h.entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
+    }
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
+        "content-security-policy",
+        HeaderValue::from_static(concat!(
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; ",
+            "media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; ",
+            "object-src 'none'; form-action 'self'"
+        )),
+    );
+    response
+}
+
+fn cached(headers: &HeaderMap, mime: &str, data: Vec<u8>) -> Response {
+    let tag = format!("\"{:x}\"", Sha256::digest(&data));
+    let mut res = if headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|v| v == tag.as_str())
+    {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(header::CONTENT_TYPE, mime)], data).into_response()
+    };
+    res.headers_mut()
+        .insert(header::ETAG, HeaderValue::from_str(&tag).unwrap());
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    res
+}
+
+fn invalid_request() -> AppError {
+    AppError::new(
+        "INVALID_REQUEST",
+        "Check the JSON request parameters.",
+        "请检查 JSON 请求参数",
+    )
+}
+
+async fn parse<T: DeserializeOwned>(request: Request) -> Result<T> {
+    let data = to_bytes(request.into_body(), JSON_LIMIT)
+        .await
+        .map_err(|_| invalid_request())?;
+    serde_json::from_slice(if data.is_empty() { b"{}" } else { &data })
+        .map_err(|_| invalid_request())
+}
+
+async fn models(
+    State(api): State<Shared>,
+    Extension(Language(zh)): Extension<Language>,
+    Query(q): Query<SearchInput>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    blocking(move || {
+        let library = scan::scan(&api.root, false)?;
+        api.remember(&library);
+        let data = serde_json::to_vec(&q.filter(library).localized(zh))?;
+        Ok(cached(&headers, "application/json; charset=utf-8", data))
+    })
+    .await
+}
+
+async fn model(
+    State(api): State<Shared>,
+    Path(number): Path<String>,
+    Extension(Language(zh)): Extension<Language>,
+) -> Result<Response> {
+    let m = blocking(move || details(&api.root, &number)).await?;
+    Ok(Json(m.localized(zh)).into_response())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct ScanRequest {
+    dry_run: bool,
+    rebuild: bool,
+}
+
+async fn rescan(
+    State(api): State<Shared>,
+    Extension(Language(zh)): Extension<Language>,
+    request: Request,
+) -> Result<Response> {
+    let args: ScanRequest = parse(request).await?;
+    let lib = blocking(move || {
+        let l = if args.rebuild && !args.dry_run {
+            scan::rebuild(&api.root)?
+        } else {
+            scan::scan(&api.root, !args.dry_run)?
+        };
+        api.remember(&l);
+        Ok(l)
+    })
+    .await?;
+    Ok(Json(lib.localized(zh)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportOrgRequest {
+    dry_run: Option<bool>,
+}
+
+async fn import_org(State(api): State<Shared>, request: Request) -> Result<Response> {
+    let args: ImportOrgRequest = parse(request).await?;
+    let dry = args.dry_run.unwrap_or(true);
+    let report = blocking(move || {
+        if !dry {
+            api.writable()?
+        }
+        let report = import::import_org(&api.root, dry)?;
+        if !dry {
+            api.invalidate()
+        }
+        Ok(report)
+    })
+    .await?;
+    Ok(Json(report).into_response())
+}
+
+async fn update(
+    State(api): State<Shared>,
+    Path(number): Path<String>,
+    Extension(Language(zh)): Extension<Language>,
+    request: Request,
+) -> Result<Response> {
+    api.writable()?;
+    let patch: Patch = parse(request).await?;
+    let m = blocking(move || {
+        let m = actions::update(&api.root, &number, patch)?;
+        api.invalidate();
+        Ok(m)
+    })
+    .await?;
+    Ok(Json(m.localized(zh)).into_response())
+}
+
+async fn fork(
+    State(api): State<Shared>,
+    Path(number): Path<String>,
+    Extension(Language(zh)): Extension<Language>,
+    request: Request,
+) -> Result<Response> {
+    api.writable()?;
+    let args: ForkRequest = parse(request).await?;
+    let result = blocking(move || {
+        let result = actions::fork(&api.root, &number, args)?;
+        api.invalidate();
+        Ok(result)
+    })
+    .await?;
+    Ok(Json(result.localized(zh)).into_response())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct LaunchRequest {
+    path: String,
+}
+
+async fn launch(
+    State(api): State<Shared>,
+    Path(number): Path<String>,
+    request: Request,
+) -> Result<Response> {
+    let action = if request.uri().path().ends_with("/open") {
+        "open"
+    } else {
+        "reveal"
+    };
+    let args: LaunchRequest = parse(request).await?;
+    let value = blocking(move || launch_result(&api.root, &number, &args.path, action)).await?;
+    Ok(Json(value).into_response())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MediaRequest {
+    path: String,
+    kind: String,
+    plate: String,
+}
+
+async fn media(
+    State(api): State<Shared>,
+    Path(number): Path<String>,
+    Query(q): Query<MediaRequest>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response> {
+    if uri.path().ends_with("/video") {
+        let (file, mime) = blocking(move || {
+            let lib = api.snapshot()?;
+            let m = lib.find(&number)?;
+            let f = m.find(&q.path)?;
+            if f.group != "video" {
+                return Err(AppError::new(
+                    "INVALID_PATH",
+                    "Choose a video attachment.",
+                    "请选择视频附件",
+                ));
+            }
+            let file = image::open_asset(&api.root, m, f)?;
+            let mime = mime_guess::from_path(&q.path).first_or_octet_stream();
+            Ok((file, mime))
+        })
+        .await?;
+        return stream_video(file, mime.as_ref(), &headers).await;
+    }
+    let plate = if q.plate.is_empty() {
+        0
+    } else {
+        q.plate.parse::<usize>().map_err(|_| {
+            AppError::new(
+                "INVALID_ARGUMENT",
+                "Invalid plate number.",
+                "无效的打印盘编号",
+            )
+        })?
+    };
+    blocking(move || {
+        let lib = api.snapshot()?;
+        let m = lib.find(&number)?;
+        let f = m.find(&q.path)?;
+        let (bytes, mime) = image::image(&api.root, m, f, &q.kind, plate)?;
+        Ok(cached(&headers, &mime, bytes))
+    })
+    .await
+}
+
+// Convert inclusive HTTP byte positions to half-open file ranges. Ignore
+// unsatisfiable members when at least one other member can be served.
+fn byte_ranges(value: &str, size: u64) -> Option<Vec<Range<u64>>> {
+    let mut ranges = Vec::new();
+    let mut remaining = size;
+    for (i, part) in value.strip_prefix("bytes=")?.split(',').enumerate() {
+        if i >= 16 {
+            return None;
+        }
+        let (start, end) = part.trim().split_once('-')?;
+        let range = if start.is_empty() {
+            size.saturating_sub(end.parse().ok()?)..size
+        } else {
+            let first = start.parse::<u64>().ok()?;
+            let stop = if end.is_empty() {
+                size
+            } else {
+                let last = end.parse::<u64>().ok()?;
+                if last < first {
+                    return None;
+                }
+                last.saturating_add(1).min(size)
+            };
+            first..stop
+        };
+        if !range.is_empty() {
+            // As in ServeContent, ignore a Range that would amplify the file.
+            let Some(left) = remaining.checked_sub(range.end - range.start) else {
+                return Some(Vec::new());
+            };
+            remaining = left;
+            ranges.push(range);
+        }
+    }
+    (!ranges.is_empty()).then_some(ranges)
+}
+
+fn multipart_video(
+    mut file: tokio::fs::File,
+    mime: &str,
+    size: u64,
+    ranges: Vec<Range<u64>>,
+) -> (Body, String, u64) {
+    let boundary = uuid::Uuid::new_v4().simple().to_string();
+    let closing = format!("--{boundary}--\r\n");
+    let mut length = closing.len() as u64;
+    let mut parts = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let preamble = format!(
+            "--{boundary}\r\nContent-Type: {mime}\r\nContent-Range: bytes {}-{}/{size}\r\n\r\n",
+            range.start,
+            range.end - 1
+        );
+        let count = range.end - range.start;
+        length += preamble.len() as u64 + count + 2;
+        parts.push((preamble, range.start, count));
+    }
+    // A bounded pipe applies backpressure and closes on client disconnect.
+    // Seek on the same validated handle, even if a file is replaced mid-play.
+    let (reader, mut writer) = tokio::io::duplex(64 << 10);
+    tokio::spawn(async move {
+        for (preamble, offset, count) in parts {
+            writer.write_all(preamble.as_bytes()).await?;
+            file.seek(SeekFrom::Start(offset)).await?;
+            if tokio::io::copy(&mut (&mut file).take(count), &mut writer).await? != count {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            writer.write_all(b"\r\n").await?;
+        }
+        writer.write_all(closing.as_bytes()).await
+    });
+    (
+        Body::from_stream(ReaderStream::new(reader)),
+        format!("multipart/byteranges; boundary={boundary}"),
+        length,
+    )
+}
+
+async fn stream_video(file: std::fs::File, mime: &str, headers: &HeaderMap) -> Result<Response> {
+    let mut file = tokio::fs::File::from_std(file);
+    let size = file.metadata().await?.len();
+    let mime = if mime.starts_with("video/") {
+        mime
+    } else {
+        "application/octet-stream"
+    };
+    let ranges = match headers.get(header::RANGE) {
+        None => Vec::new(),
+        Some(value) => {
+            let Some(ranges) = value.to_str().ok().and_then(|v| byte_ranges(v, size)) else {
+                return Ok((
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [(header::CONTENT_RANGE, format!("bytes */{size}"))],
+                )
+                    .into_response());
+            };
+            ranges
+        }
+    };
+    let mut response = Response::new(Body::empty());
+    if !ranges.is_empty() {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
+    let (body, content_type, length) = match ranges.as_slice() {
+        [] => (
+            Body::from_stream(ReaderStream::new(file.take(size))),
+            mime.to_owned(),
+            size,
+        ),
+        [r] => {
+            file.seek(SeekFrom::Start(r.start)).await?;
+            response.headers_mut().insert(
+                header::CONTENT_RANGE,
+                format!("bytes {}-{}/{size}", r.start, r.end - 1)
+                    .parse()
+                    .unwrap(),
+            );
+            let count = r.end - r.start;
+            (
+                Body::from_stream(ReaderStream::new(file.take(count))),
+                mime.to_owned(),
+                count,
+            )
+        }
+        _ => multipart_video(file, mime, size, ranges),
+    };
+    let h = response.headers_mut();
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(header::CONTENT_LENGTH, length.into());
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content_type).unwrap(),
+    );
+    *response.body_mut() = body;
+    Ok(response)
+}
+
+fn upload_error() -> AppError {
+    AppError::new(
+        "INVALID_REQUEST",
+        "Could not read the upload. Each import is limited to 1 GiB.",
+        "无法读取上传文件，单次导入最多 1 GiB",
+    )
+}
+
+async fn upload(
+    State(api): State<Shared>,
+    Extension(Language(zh)): Extension<Language>,
+    request: Request,
+) -> Result<Response> {
+    api.writable()?;
+    if request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|n| n.parse::<u64>().ok())
+        .is_some_and(|n| n > UPLOAD_LIMIT as u64)
+    {
+        return Err(upload_error());
+    }
+    let mut form = Multipart::from_request(request, &()).await.map_err(|_| {
+        AppError::new(
+            "INVALID_REQUEST",
+            "Choose the 3MF files to import.",
+            "请选择要导入的 3MF 文件",
+        )
+    })?;
+    let stage = tempfile::Builder::new()
+        .prefix("forge3d-import-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let (mut name, mut url, mut paths) = (String::new(), String::new(), Vec::new());
+    while let Some(mut part) = form.next_field().await.map_err(|_| upload_error())? {
+        match part.name() {
+            Some("name" | "url") => {
+                let is_name = part.name() == Some("name");
+                let mut buf = Vec::new();
+                while let Some(chunk) = part.chunk().await.map_err(|_| upload_error())? {
+                    if buf.len() + chunk.len() > 65536 {
+                        return Err(AppError::new(
+                            "INVALID_REQUEST",
+                            "The model name or URL is too long.",
+                            "模型名或链接过长",
+                        ));
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                let text = String::from_utf8(buf).map_err(|_| upload_error())?;
+                if is_name {
+                    name = text;
+                } else {
+                    url = text;
+                }
+            }
+            Some("files") => {
+                let filename = part.file_name().unwrap_or("");
+                if filename.starts_with(['.', '~'])
+                    || filename.contains(['/', '\\', '\0', '\r', '\n'])
+                    || !filename.to_ascii_lowercase().ends_with(".3mf")
+                {
+                    return Err(AppError::new(
+                        "INVALID_PATH",
+                        "Upload an original 3MF file with a valid name.",
+                        "请上传文件名有效的 3MF 原件",
+                    ));
+                }
+                let path = stage.path().join(filename);
+                let mut file = match tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .await
+                {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Err(AppError::new(
+                            "TARGET_EXISTS",
+                            format!("The upload includes multiple files named {filename}."),
+                            format!("导入文件有重名 {filename}"),
+                        ));
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                while let Some(chunk) = part.chunk().await.map_err(|_| upload_error())? {
+                    file.write_all(&chunk).await?;
+                }
+                file.flush().await?;
+                paths.push(path);
+            }
+            _ => {
+                return Err(AppError::new(
+                    "INVALID_REQUEST",
+                    "Unsupported upload field.",
+                    "不支持的上传字段",
+                ));
+            }
+        }
+    }
+    let m = blocking(move || {
+        // Keep staging alive until the synchronous copy finishes, even when
+        // the browser disconnects after the last part has arrived.
+        let _stage = stage;
+        api.writable()?;
+        let m = import::import_model(&api.root, &name, &url, &paths)?;
+        api.invalidate();
+        Ok(m)
+    })
+    .await?;
+    Ok(Json(m.localized(zh)).into_response())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::{
+        fs,
+        io::{Cursor, Write},
+    };
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    pub(crate) fn fixture() -> (TempDir, Vec<u8>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("034.暴风");
+        fs::create_dir(&dir).unwrap();
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("3D/3dmodel.model", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"<model><metadata name="Title">A+B</metadata></model>"#)
+            .unwrap();
+        zip.start_file("Metadata/plate_1.png", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01")
+            .unwrap();
+        let data = zip.finish().unwrap().into_inner();
+        fs::write(dir.join("A+B.3mf"), &data).unwrap();
+        (tmp, data)
+    }
+
+    fn app(tmp: &TempDir) -> Router {
+        router(Arc::new(Api {
+            root: tmp.path().to_path_buf(),
+            port: 7331,
+            last: RwLock::new(None),
+        }))
+    }
+
+    async fn request(
+        app: &Router,
+        method: &str,
+        route: &str,
+        body: impl Into<Body>,
+        headers: &[(&str, &str)],
+    ) -> (u16, HeaderMap, Vec<u8>) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1{route}"));
+        let h = request.headers_mut().unwrap();
+        h.insert(header::HOST, "127.0.0.1:7331".parse().unwrap());
+        for (name, value) in headers {
+            h.insert(
+                header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(body.into()).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = to_bytes(body, 4 << 20).await.unwrap();
+        (parts.status.as_u16(), parts.headers, bytes.to_vec())
+    }
+
+    const WRITE: &[(&str, &str)] = &[("x-forge3d", "1"), ("origin", "http://127.0.0.1:7331")];
+
+    #[tokio::test]
+    async fn preview_and_boundaries() {
+        let (tmp, _) = fixture();
+        let app = app(&tmp);
+        for (route, status) in [
+            ("/models?query=%E6%9A%B4%E9%A3%8E", 200),
+            ("/models/034", 200),
+            ("/models/34", 404),
+            ("/models/034/image?kind=plate&path=A%2BB.3mf&plate=1", 200),
+            ("/models/034/image?kind=asset&path=A%2BB.3mf", 400),
+            ("/models/034/image?kind=asset&path=../secret.png", 404),
+            ("/models/034/video?path=A%2BB.3mf", 400),
+        ] {
+            let (got, _, body) = request(&app, "GET", route, "", &[]).await;
+            assert_eq!(got, status, "{route} {}", String::from_utf8_lossy(&body));
+        }
+        for h in [
+            [("host", "untrusted.test:7331")],
+            [("origin", "http://untrusted.test")],
+        ] {
+            assert_eq!(request(&app, "GET", "/models", "", &h).await.0, 403)
+        }
+        for (headers, text, status) in [
+            (&[][..], "{}", 403),
+            (&[("origin", "null"), ("x-forge3d", "1")][..], "{}", 403),
+            (WRITE, r#"{"dry_run":true}"#, 200),
+            (WRITE, r#"{"dryRun":true}"#, 400),
+        ] {
+            assert_eq!(
+                request(&app, "POST", "/scan", text, headers).await.0,
+                status
+            )
+        }
+        assert_eq!(
+            request(&app, "POST", "/scan", " ".repeat(JSON_LIMIT + 1), WRITE)
+                .await
+                .0,
+            400
+        );
+        assert_eq!(
+            request(&app, "POST", "/models/034/fork", "{}", WRITE)
+                .await
+                .0,
+            409
+        );
+        assert!(!tmp.path().join(".forge3d").exists());
+    }
+
+    #[tokio::test]
+    async fn fork_cache_external_save_and_video_seek() {
+        let (tmp, data) = fixture();
+        let app = app(&tmp);
+        assert_eq!(request(&app, "POST", "/scan", "", WRITE).await.0, 200);
+        assert!(index::indexed(tmp.path()));
+        let payload = r#"{"source":"A+B.3mf","target":"working/副本.3mf"}"#;
+        for status in [200, 409] {
+            let (code, _, data) = request(&app, "POST", "/models/034/fork", payload, WRITE).await;
+            assert_eq!(code, status, "{}", String::from_utf8_lossy(&data));
+            if status == 409 {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&data).unwrap()["suggestion"],
+                    "working/副本 (2).3mf"
+                );
+            }
+        }
+        let (_, initial, _) = request(&app, "GET", "/models", "", &[]).await;
+        let cache = [("if-none-match", initial[header::ETAG].to_str().unwrap())];
+        assert_eq!(request(&app, "GET", "/models", "", &cache).await.0, 304);
+        let dir = tmp.path().join("034.暴风/working");
+        fs::write(dir.join("另存为.3mf"), data).unwrap();
+        fs::write(dir.join("video.mp4"), b"123456").unwrap();
+        let (code, _, body) = request(&app, "GET", "/models", "", &cache).await;
+        assert_eq!(code, 200);
+        assert!(
+            String::from_utf8(body)
+                .unwrap()
+                .contains("working/另存为.3mf")
+        );
+        for (range, status, expected) in [
+            ("bytes=1-3", 206, "234"),
+            ("bytes=-2", 206, "56"),
+            ("bytes=4-", 206, "56"),
+            ("bytes=9-", 416, ""),
+        ] {
+            let (code, _, body) = request(
+                &app,
+                "GET",
+                "/models/034/video?path=working%2Fvideo.mp4",
+                "",
+                &[("range", range)],
+            )
+            .await;
+            assert_eq!(
+                (code, String::from_utf8(body).unwrap()),
+                (status, expected.to_owned())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn video_multipart_ranges() {
+        let (tmp, _) = fixture();
+        fs::write(tmp.path().join("034.暴风/clip.mp4"), b"abcdefghij").unwrap();
+        let app = app(&tmp);
+        let route = "/models/034/video?path=clip.mp4";
+        let (status, headers, body) = request(
+            &app,
+            "GET",
+            route,
+            "",
+            &[("range", "bytes=4-5, 0-1, 20-, -2")],
+        )
+        .await;
+        assert_eq!(status, 206);
+        assert!(!headers.contains_key(header::CONTENT_RANGE));
+        assert_eq!(headers[header::CONTENT_LENGTH], body.len().to_string());
+        let boundary = headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .strip_prefix("multipart/byteranges; boundary=")
+            .unwrap();
+        let mut expected = String::new();
+        for (positions, bytes) in [("4-5", "ef"), ("0-1", "ab"), ("8-9", "ij")] {
+            expected.push_str(&format!(
+                "--{boundary}\r\nContent-Type: video/mp4\r\nContent-Range: bytes {positions}/10\r\n\r\n{bytes}\r\n"
+            ));
+        }
+        expected.push_str(&format!("--{boundary}--\r\n"));
+        assert_eq!(body, expected.as_bytes());
+        let single = byte_ranges("bytes=8-, 99-", 10).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0], 8..10);
+        assert!(byte_ranges("bytes=4-3, 8-", 10).is_none());
+        assert!(byte_ranges(&format!("bytes={}0-0", "0-0,".repeat(16)), 50).is_none());
+        let (status, _, body) = request(&app, "GET", route, "", &[("range", "bytes=0-,0-")]).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, b"abcdefghij");
+    }
+
+    #[tokio::test]
+    async fn upload_names_and_limits() {
+        let (tmp, data) = fixture();
+        let app = app(&tmp);
+        scan::scan(tmp.path(), true).unwrap();
+        let headers = [
+            ("x-forge3d", "1"),
+            ("content-type", "multipart/form-data; boundary=BOUND"),
+        ];
+        for (filenames, status) in [
+            (&["../escape.3mf"][..], 400),
+            (&["bad.exe"], 400),
+            (&["dup.3mf", "dup.3mf"], 409),
+            (&["文件+名.3mf"], 200),
+        ] {
+            let mut body =
+                "--BOUND\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n导入\r\n"
+                    .as_bytes()
+                    .to_vec();
+            for filename in filenames {
+                write!(
+                    body,
+                    "--BOUND\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{filename}\"\r\n\r\n"
+                )
+                .unwrap();
+                body.extend_from_slice(&data);
+                body.extend_from_slice(b"\r\n");
+            }
+            body.extend_from_slice(b"--BOUND--\r\n");
+            let (got, _, body) = request(&app, "POST", "/models/import", body, &headers).await;
+            assert_eq!(got, status, "{}", String::from_utf8_lossy(&body));
+            if got == 200 {
+                let model: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(model["number"], "035");
+                assert_eq!(model["files"][0]["path"], "originals/文件+名.3mf");
+            }
+        }
+        let mut headers = headers.to_vec();
+        headers.push(("content-length", "1073741825"));
+        assert_eq!(
+            request(&app, "POST", "/models/import", "", &headers)
+                .await
+                .0,
+            400
+        );
+    }
+
+    #[tokio::test]
+    async fn localized_warnings_leave_user_text_and_index_unchanged() {
+        let (tmp, _) = fixture();
+        let root = tmp.path();
+        fs::write(
+            root.join("034.暴风/model.yaml"),
+            "name: 正在更新\nnotes: Missing cover file %s. 查看\ncover: 原始 + 50%.png\n",
+        )
+        .unwrap();
+        scan::scan(root, true).unwrap();
+        let index = root.join(".forge3d/library.db");
+        let before = fs::read(&index).unwrap();
+        let app = app(&tmp);
+        let zh_headers = [("accept-language", "zh-CN, en;q=0.6")];
+        let en_headers = [("accept-language", "zh-CN;q=0.4, en-US")];
+        let (en, zh) = tokio::join!(
+            request(&app, "GET", "/models", "", &en_headers),
+            request(&app, "GET", "/models", "", &zh_headers)
+        );
+        assert_ne!(en.1[header::ETAG], zh.1[header::ETAG]);
+        for ((status, headers, data), lang, text) in [
+            (&zh, "zh-CN", "封面文件缺失"),
+            (&en, "en", "Missing cover file"),
+        ] {
+            assert_eq!(*status, 200);
+            assert_eq!(headers[header::CONTENT_LANGUAGE], lang);
+            assert_eq!(headers[header::VARY], "Accept-Language");
+            let lib: Value = serde_json::from_slice(data).unwrap();
+            let m = &lib["models"][0];
+            assert_eq!(m["name"], "正在更新");
+            assert_eq!(m["notes"], "Missing cover file %s. 查看");
+            let warning = m["warnings"][0].as_str().unwrap();
+            assert!(
+                warning.contains(text) && warning.contains("原始 + 50%.png"),
+                "{warning}"
+            );
+        }
+        let (status, _, data) = request(&app, "GET", "/models/999", "", &zh_headers).await;
+        assert_eq!(status, 404);
+        assert!(String::from_utf8(data).unwrap().contains("找不到模型"));
+        let headers = [("x-forge3d", "1"), ("accept-language", "zh-CN")];
+        let (status, _, _) = request(&app, "POST", "/scan", "{}", &headers).await;
+        assert_eq!(status, 200);
+        assert_eq!(before, fs::read(index).unwrap());
+    }
+}
