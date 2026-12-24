@@ -228,8 +228,8 @@ fn fork_with(
     {
         return Err(AppError::new(
             "INVALID_PATH",
-            "Choose a different 3MF file in working/ or X2D/.",
-            "请在 working/ 或 X2D/ 中指定不同的 3MF 文件",
+            "Choose a new 3MF filename in working/.",
+            "请在 working/ 目录中为副本指定新的 3MF 文件名。",
         ));
     }
     let slicer = r.slicer;

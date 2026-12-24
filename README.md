@@ -98,11 +98,11 @@ Forge3D sends only working copies to either slicer. The gallery's **Open preferr
 
 Click a working filename or its **…** button and select **Add change notes**. Describe what you changed, such as “Enlarged the mounting holes by 0.2 mm and switched to PETG.” The file list shows the first two lines. Click the preview to read or edit the full text. To remove the notes, clear the field and save.
 
-Each working copy in `working/` or `X2D/` has its own notes in `model.yaml`. Saving the project in a slicer keeps its notes. A new fork starts with empty notes. Deleting the file through Forge3D clears its notes, even if you later restore the 3MF from the system trash.
+Each working copy has its own notes in `model.yaml`. Saving the project in a slicer keeps its notes. A new fork starts with empty notes. Deleting the file through Forge3D clears its notes, even if you later restore the 3MF from the system trash.
 
 ## Delete a working file
 
-Close the project in your slicer first. On the model page, click the working filename or its **…** button, then choose **Delete working file**. Check the relative path and confirm **Move to Trash** on macOS or **Move to Recycle Bin** on Windows. Only `.3mf` files in `working/` or the legacy `X2D/` folder qualify. Originals, attachments, and other copies stay in place.
+Close the project in your slicer first. On the model page, click the working filename or its **…** button, then choose **Delete working file**. Check the relative path and confirm **Move to Trash** on macOS or **Move to Recycle Bin** on Windows. Only the selected 3MF working copy moves to the trash. Originals, attachments, and other copies stay in place.
 
 If the file supplied the model cover or was the preferred file, Forge3D clears that setting. Restoring the file from the system trash does not restore those settings. If the file changes before confirmation, reopen its details and check it again.
 
@@ -161,7 +161,7 @@ Each model occupies a directory directly under the library root. Its name starts
 | Location within a model directory | Purpose |
 | --- | --- |
 | The model directory itself and `originals/` | Original projects |
-| `working/` and existing `X2D/` directories | Working copies |
+| `working/` | Working copies |
 | Other subdirectories | Projects appear under Other projects |
 | Images and videos anywhere in the model directory, including `assets/` | Attachments |
 | `assets/` | Uploaded files and other supported attachments |

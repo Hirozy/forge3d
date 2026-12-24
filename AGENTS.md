@@ -19,9 +19,9 @@ Never run `agent init` against this checkout to update this file.
   is rebuildable. Preserve unknown YAML fields, explicit clears, leading zeros
   in model numbers and the distinction between model notes and file notes.
 - Keep original 3MFs intact, including those directly in a model directory.
-  Import by copying. Fork independent files into `working/` and keep existing
-  `X2D/` copies usable. Only working projects may be opened in a slicer or
-  moved to system trash. Never fall back to permanent deletion.
+  Import by copying. Fork independent files into `working/`. Only working
+  projects may be opened in a slicer or moved to system trash. Never fall
+  back to permanent deletion.
 - Use `/` in model-relative paths on both platforms. Reuse the checked directory
   handles, locks and staged writes in `src/platform/fs.rs`, `src/metadata.rs`
   and `src/lock.rs`. Recheck revisions before writing. Reject links and Windows
