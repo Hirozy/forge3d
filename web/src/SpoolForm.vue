@@ -3,29 +3,25 @@ import { computed, reactive, ref, watchEffect } from 'vue'
 import { ImagePlus } from 'lucide-vue-next'
 import { t } from './i18n'
 import { busy, close, error, notify, run } from './library'
-import {
-  expanded,
-  inventory,
-  productKey,
-  sampleUrl,
-  saveInventory,
-  spoolDraft,
-  statusLabel,
-} from './filaments'
+import { inventory, productKey, sampleUrl, saveInventory, spoolDraft, statusLabel } from './filaments'
 
-const { id, revision, ...initial } = spoolDraft.value!
+const draft = spoolDraft.value!
+const { revision, mode } = draft
+const initial = 'product' in draft ? draft.product : undefined
+const spool = draft.mode === 'spool' ? draft.spool : undefined
 const product = reactive({
-  brand: initial.brand ?? '',
-  material: initial.material ?? '',
-  color: initial.color ?? '',
-  code: initial.code ?? '',
+  brand: initial?.brand ?? '',
+  material: initial?.material ?? '',
+  color: initial?.color ?? '',
+  code: initial?.code ?? '',
 })
+const adding = mode === 'add' || mode === 'restock'
 const quantity = ref(1)
-const price = ref<number | ''>(initial.price ?? '')
-const status = ref(initial.status ?? 'unopened')
-const grams = ref<number | ''>(initial.measurement?.grams ?? '')
+const price = ref<number | ''>(spool?.price ?? '')
+const status = ref(spool?.status ?? 'unopened')
+const grams = ref<number | ''>(spool?.measurement?.grams ?? '')
 const today = new Date().toLocaleDateString('sv-SE')
-const date = ref(initial.measurement?.date ?? today)
+const date = ref(spool?.measurement?.date ?? today)
 const stale = computed(() => revision !== inventory.value?.revision)
 const fields = {
   brand: 'spoolBrand',
@@ -34,15 +30,14 @@ const fields = {
   code: 'spoolCode',
 } as const
 function suggestions(key: keyof typeof fields) {
-  return new Set(inventory.value?.spools.map((s) => s[key]).filter(Boolean))
+  return new Set(inventory.value?.products.map((s) => s[key]).filter(Boolean))
 }
 
 // An edit always targets the original product. Only a new batch can
 // inherit a sample by matching the fields in the form.
-const spools = inventory.value?.spools ?? []
-const key = computed(() => productKey(product))
+const products = inventory.value?.products ?? []
 const currentSample = computed(() =>
-  id ? sampleUrl({ id, image: initial.image }) : sampleUrl(spools.find((s) => productKey(s) === key.value)),
+  sampleUrl(initial ?? products.find((p) => productKey(p) === productKey(product))),
 )
 const picker = ref<HTMLInputElement>()
 const upload = ref<File>()
@@ -73,34 +68,48 @@ function resetImage() {
 
 function save() {
   if (stale.value) return
-  const measurement = grams.value === '' ? null : { grams: grams.value, date: date.value }
-  const changes = id
-    ? { status: status.value, measurement, remove_image: removing.value || undefined }
-    : { quantity: quantity.value }
+  const cost = price.value === '' ? null : price.value
+  const label = { ...product, code: product.code || null }
   run(async () => {
-    await saveInventory(
-      revision,
-      { ...product, code: product.code || null, ...changes, price: price.value === '' ? null : price.value },
-      id,
-      upload.value,
-    )
-    const productId = inventory.value?.spools.find((s) =>
-      id ? s.id === id : productKey(s) === key.value,
-    )?.product_id
-    if (productId) expanded.value.add(productId)
+    if (draft.mode === 'spool') {
+      const measurement = grams.value === '' ? null : { grams: grams.value, date: date.value }
+      await saveInventory(revision, { status: status.value, price: cost, measurement }, draft.spool.id)
+    } else if (draft.mode === 'product') {
+      await saveInventory(
+        revision,
+        { ...label, remove_image: removing.value || undefined },
+        draft.product.product_id,
+        upload.value,
+      )
+    } else {
+      await saveInventory(
+        revision,
+        { ...label, quantity: quantity.value, price: cost },
+        undefined,
+        upload.value,
+      )
+    }
     close()
-    notify(id ? t('saved') : t('spoolAdded', { count: quantity.value }))
+    notify(adding ? t('spoolAdded', { count: quantity.value }) : t('saved'))
   })
 }
 </script>
 
 <template>
   <form @submit.prevent="save">
-    <div class="scope" role="group" :aria-label="t('sharedProduct')">
-      <div v-if="id">
-        <strong>{{ t('sharedProduct') }}</strong>
-        <p class="dim">{{ t('allProductSpools') }}</p>
-      </div>
+    <div v-if="mode === 'restock' && initial" class="inset">
+      <strong>{{ initial.material }} · {{ initial.color }}</strong>
+      <p>
+        {{ initial.brand }}<template v-if="initial.code"> · {{ initial.code }}</template>
+      </p>
+    </div>
+    <div
+      v-if="mode === 'add' || mode === 'product'"
+      class="scope"
+      role="group"
+      :aria-label="t('sharedProduct')"
+    >
+      <p v-if="mode === 'product'" class="dim">{{ t('allProductSpools') }}</p>
       <div class="pair">
         <label v-for="(label, key) in fields" :key>
           {{ t(label) }}
@@ -140,14 +149,14 @@ function save() {
         </button>
         <div>
           <strong>{{ t('sampleImage') }}</strong>
-          <p v-if="!id" class="dim">{{ t('sampleHint') }}</p>
+          <p v-if="mode === 'add'" class="dim">{{ t('sampleHint') }}</p>
           <p class="dim">{{ t('sampleFormats') }}</p>
           <div class="row">
             <button class="link" type="button" :disabled="busy" @click="picker?.click()">
               {{ t(preview ? 'replaceSample' : 'chooseSample') }}
             </button>
             <button
-              v-if="upload || (id && currentSample)"
+              v-if="upload || (mode === 'product' && currentSample)"
               class="link"
               type="button"
               :disabled="busy"
@@ -159,10 +168,9 @@ function save() {
         </div>
       </div>
     </div>
-    <div class="scope" role="group" :aria-label="id ? t('oneSpool', { id }) : t('addSpools')">
-      <strong v-if="id">{{ t('oneSpool', { id }) }}</strong>
+    <div v-if="mode !== 'product'" class="scope">
       <div class="pair">
-        <label v-if="id"
+        <label v-if="spool"
           >{{ t('spoolStatus') }}
           <select v-model="status">
             <option v-for="(label, key) in statusLabel" :key :value="key">{{ t(label) }}</option>
@@ -177,7 +185,7 @@ function save() {
           <input type="number" v-model="price" min="0" step="0.01" inputmode="decimal" />
         </label>
       </div>
-      <div v-if="id" class="inset">
+      <div v-if="spool" class="inset">
         <strong>{{ t('measurement') }}</strong>
         <div class="pair weighing">
           <label
@@ -198,9 +206,9 @@ function save() {
       <button
         type="submit"
         class="primary"
-        :disabled="busy || stale || !product.brand || !product.material || !product.color"
+        :disabled="busy || stale || (!spool && (!product.brand || !product.material || !product.color))"
       >
-        {{ t(id ? 'dialogSave' : 'addSpools') }}
+        {{ t(adding ? 'addSpools' : 'dialogSave') }}
       </button>
     </footer>
   </form>

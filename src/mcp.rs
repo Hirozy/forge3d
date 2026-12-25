@@ -54,8 +54,8 @@ struct AddFilamentsArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct UpdateFilamentArgs {
-    /// Physical spool ID from list_filaments, distinct from the product code.
-    id: u32,
+    /// Use the product_id string for shared details or a numeric spools[].id for one spool.
+    id: filaments::Target,
     /// Local sample photo, absolute or relative to the root from list_filaments.
     /// Sets the photo for every spool of the matching product.
     image_path: Option<PathBuf>,
@@ -184,7 +184,7 @@ impl Tools {
 #[tool_router]
 impl Tools {
     #[tool(
-        description = "List physical filament spools grouped by product_id, sample paths relative to the returned workspace root, and the current inventory revision. Filter by query or status. Read-only."
+        description = "List products once each with shared specifications, sample image paths relative to root, nested spools and the inventory revision. Query matches products. Status filters their spools."
     )]
     async fn list_filaments(&self, Parameters(a): Parameters<ListFilamentsArgs>) -> ToolResult {
         self.call(move |root| Ok(filaments::list(root)?.filter(&a.query, a.status)))
@@ -203,7 +203,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Update a physical spool by id and inventory revision. Keep its current status unless changing it. Omitted optional fields are preserved. Status, price and measurement apply to this spool only. Brand, material, color, code and image apply to ALL spools with this product_id."
+        description = "Use the inventory revision and pass product_id as id to edit shared brand, material, color, code or image. Pass a numeric spool id to edit its status, price or measurement. Omitted fields are preserved."
     )]
     async fn update_filament(&self, Parameters(a): Parameters<UpdateFilamentArgs>) -> ToolResult {
         self.call(move |root| {
@@ -451,7 +451,7 @@ mod tests {
                 "add_filaments",
                 &["brand", "material", "color", "quantity", "revision"][..],
             ),
-            ("update_filament", &["id", "status", "revision"][..]),
+            ("update_filament", &["id", "revision"][..]),
         ] {
             let tool = tools.iter().find(|item| item["name"] == name).unwrap();
             let schema = &tool["inputSchema"];
@@ -467,7 +467,7 @@ mod tests {
             }
         }
         let empty = call(client, "list_filaments", json!({}), false).await;
-        assert_eq!(empty["spools"], json!([]));
+        assert_eq!(empty["products"], json!([]));
         assert_eq!(empty["root"], json!(root));
         assert!(!root.join("Filaments").exists());
         let mut bytes = Cursor::new(Vec::new());
@@ -481,16 +481,18 @@ mod tests {
             "code":"00123", "quantity":2, "price":42.5, "image_path": photo
         });
         let added = call(client, "add_filaments", args.clone(), false).await;
-        let spools = added["spools"].as_array().unwrap();
+        assert_eq!(added["products"].as_array().unwrap().len(), 1);
+        let row = &added["products"][0];
+        let spools = row["spools"].as_array().unwrap();
         assert_eq!(spools.len(), 2);
-        assert_eq!(spools[0]["image"], spools[1]["image"]);
-        let product = spools[0]["product_id"].as_str().unwrap();
-        assert_eq!(spools[1]["product_id"], product);
-        assert_eq!(
-            spools[0]["image"],
-            format!("Filaments/{product}/sample.png")
+        assert!(
+            spools
+                .iter()
+                .all(|s| s.get("image").is_none() && s.get("brand").is_none())
         );
-        let image = root.join(spools[0]["image"].as_str().unwrap());
+        let product = row["product_id"].as_str().unwrap();
+        assert_eq!(row["image"], format!("Filaments/{product}/sample.png"));
+        let image = root.join(row["image"].as_str().unwrap());
         assert_eq!(fs::read(&image).unwrap(), *bytes.get_ref());
         assert_eq!(fs::read(&photo).unwrap(), *bytes.get_ref());
         assert_eq!(
@@ -512,28 +514,32 @@ mod tests {
         )
         .await;
         assert_eq!(filtered["revision"], saved["revision"]);
-        assert_eq!(filtered["spools"].as_array().unwrap().len(), 1);
-        assert_eq!(filtered["spools"][0]["measurement"]["grams"], 320);
-        assert_eq!(filtered["spools"][0]["id"], spools[1]["id"]);
-        let mut clear = json!({"revision":saved["revision"],"id":spools[1]["id"],"status":"empty",
-            "measurement":null,"price":null,"remove_image":true});
-        let cleared = call(client, "update_filament", clear.clone(), false).await;
-        assert!(
-            cleared["spools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|s| s.get("image").is_none())
-        );
-        assert!(cleared["spools"][1].get("measurement").is_none());
-        assert!(cleared["spools"][1].get("price").is_none());
-        assert_eq!(cleared["spools"][0]["status"], "unopened");
-        clear["revision"] = cleared["revision"].clone();
-        clear["remove_image"] = json!(false);
-        clear["image_path"] = json!("示例.png");
-        let reset = call(client, "update_filament", clear, false).await;
-        assert_eq!(reset["spools"][0]["image"], spools[0]["image"]);
-        assert_eq!(reset["spools"][0]["product_id"], product);
+        let matches = &filtered["products"][0]["spools"];
+        assert_eq!(matches.as_array().unwrap().len(), 1);
+        assert_eq!(matches[0]["measurement"]["grams"], 320);
+        assert_eq!(matches[0]["id"], spools[1]["id"]);
+        let clear = json!({"revision":saved["revision"],"id":spools[1]["id"],"status":"empty",
+            "measurement":null,"price":null});
+        let cleared = call(client, "update_filament", clear, false).await;
+        let remaining = &cleared["products"][0]["spools"];
+        assert!(remaining[1].get("measurement").is_none());
+        assert!(remaining[1].get("price").is_none());
+        assert_eq!(remaining[0]["status"], "unopened");
+        let remove = json!({"revision":cleared["revision"],"id":product,"remove_image":true});
+        let removed = call(client, "update_filament", remove, false).await;
+        assert!(removed["products"][0].get("image").is_none());
+        let reset = call(
+            client,
+            "update_filament",
+            json!({
+                "revision":removed["revision"],"id":product,"image_path":"示例.png"
+            }),
+            false,
+        )
+        .await;
+        assert_eq!(reset["products"][0]["image"], row["image"]);
+        assert_eq!(reset["products"][0]["product_id"], product);
+        assert_eq!(&reset["products"][0]["spools"], remaining);
         assert_eq!(fs::read_dir(image.parent().unwrap()).unwrap().count(), 2);
         assert!(!root.join("filaments.yaml").exists());
         assert!(!root.join("filament-images").exists());

@@ -441,9 +441,12 @@ async fn list_filaments(State(api): State<Shared>) -> Result<Json<filaments::Inv
     blocking(move || filaments::list(&api.root)).await.map(Json)
 }
 
-fn spool_id(id: &str) -> Result<u32> {
+fn filament_target(id: &str) -> Result<filaments::Target> {
+    if uuid::Uuid::try_parse(id).is_ok() || id.starts_with("legacy-") {
+        return Ok(filaments::Target::Product(id.to_owned()));
+    }
     id.parse::<std::num::NonZeroU32>()
-        .map(std::num::NonZeroU32::get)
+        .map(|id| filaments::Target::Spool(id.get()))
         .map_err(|_| AppError::new("INVALID_ARGUMENT", "Invalid spool ID.", "料卷编号无效"))
 }
 
@@ -452,7 +455,7 @@ async fn filament_image(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let id = spool_id(&id)?;
+    let id = filament_target(&id)?;
     blocking(move || {
         let (bytes, mime) = filaments::image(&api.root, id)?;
         Ok(cached(&headers, mime, bytes))
@@ -548,7 +551,7 @@ async fn update_filament(
     request: Request,
 ) -> Result<Json<filaments::Inventory>> {
     api.writable()?;
-    let id = spool_id(&id)?;
+    let id = filament_target(&id)?;
     let (args, image) = filament_request(request).await?;
     blocking(move || {
         let sample = image.map(filaments::sample::from_bytes).transpose()?;
@@ -1313,7 +1316,7 @@ pub(crate) mod tests {
             serde_json::from_slice::<Value>(&body).unwrap()
         };
         let initial = get().await;
-        assert_eq!(initial["spools"], json!([]));
+        assert_eq!(initial["products"], json!([]));
         let add = json!({
             "revision": initial["revision"], "brand": "Demo", "material": "PLA",
             "color": "黑色", "code": "0024", "quantity": 2, "price": 42.5
@@ -1333,7 +1336,7 @@ pub(crate) mod tests {
         let (status, _, body) = post().await;
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
         let added: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(added["spools"].as_array().unwrap().len(), 2);
+        assert_eq!(added["products"][0]["spools"].as_array().unwrap().len(), 2);
         assert_eq!(post().await.0, 409);
 
         let edit = json!({
@@ -1345,16 +1348,19 @@ pub(crate) mod tests {
         let (status, _, body) = request(&app, "PATCH", "/filaments/0", edit.to_string(), zh).await;
         assert_eq!(status, 400);
         assert!(String::from_utf8(body).unwrap().contains("料卷编号无效"));
-        let url = format!("/filaments/{}", added["spools"][0]["id"]);
+        let url = format!("/filaments/{}", added["products"][0]["spools"][0]["id"]);
         let patch = || request(&app, "PATCH", &url, edit.to_string(), WRITE);
         let (status, _, body) = patch().await;
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
         let saved: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(saved["spools"][0]["measurement"], edit["measurement"]);
-        assert_eq!(saved["spools"][0]["code"], "0024");
-        assert_eq!(saved["spools"][1]["code"], "0024");
-        assert_eq!(saved["spools"][0]["status"], "in_use");
-        assert_eq!(saved["spools"][1]["status"], "unopened");
+        assert_eq!(
+            saved["products"][0]["spools"][0]["measurement"],
+            edit["measurement"]
+        );
+        assert_eq!(saved["products"][0]["code"], "0024");
+        assert!(saved["products"][0]["spools"][0].get("code").is_none());
+        assert_eq!(saved["products"][0]["spools"][0]["status"], "in_use");
+        assert_eq!(saved["products"][0]["spools"][1]["status"], "unopened");
         let (status, _, body) = patch().await;
         assert_eq!(status, 409);
         assert_eq!(
@@ -1394,9 +1400,14 @@ pub(crate) mod tests {
         let (status, _, response) = request(&app, "POST", "/filaments", body, UPLOAD).await;
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
         let added: Value = serde_json::from_slice(&response).unwrap();
-        assert!(added["spools"][0]["image"].is_string());
-        assert_eq!(added["spools"][0]["image"], added["spools"][1]["image"]);
-        let url = "/filaments/2/image?v=1";
+        assert_eq!(added["products"].as_array().unwrap().len(), 1);
+        let product = &added["products"][0];
+        assert!(product["image"].is_string());
+        assert!(product["spools"][0].get("image").is_none());
+        let route = format!("/filaments/{}", product["product_id"].as_str().unwrap());
+        let route = route.as_str();
+        let url = format!("{route}/image?v=1");
+        let url = url.as_str();
         let (status, headers, data) = request(&app, "GET", url, "", &[]).await;
         assert_eq!(status, 200);
         assert_eq!(headers[header::CONTENT_TYPE], "image/png");
@@ -1404,9 +1415,8 @@ pub(crate) mod tests {
         assert_eq!(data, bytes);
         let cached = &[("if-none-match", headers[header::ETAG].to_str().unwrap())];
         assert_eq!(request(&app, "GET", url, "", cached).await.0, 304);
-        let route = "/filaments/1";
         let replacement = png(2);
-        let mut change = json!({"revision":"missing","status":"in_use"});
+        let mut change = json!({"revision":"missing"});
         let stale = form(&change, &replacement);
         assert_eq!(request(&app, "PATCH", route, stale, UPLOAD).await.0, 409);
         assert_eq!(request(&app, "GET", url, "", &[]).await.2, bytes);
@@ -1416,7 +1426,12 @@ pub(crate) mod tests {
         assert_eq!(status, 200);
         assert_eq!(request(&app, "GET", url, "", cached).await.2, replacement);
         let saved: Value = serde_json::from_slice(&response).unwrap();
-        let clear = json!({"revision":saved["revision"], "status":"in_use", "remove_image":true});
+        assert_eq!(saved["products"][0]["spools"], product["spools"]);
+        assert_eq!(
+            request(&app, "GET", "/filaments/2/image", "", &[]).await.2,
+            replacement
+        );
+        let clear = json!({"revision":saved["revision"], "remove_image":true});
         assert_eq!(
             request(&app, "PATCH", route, clear.to_string(), WRITE)
                 .await

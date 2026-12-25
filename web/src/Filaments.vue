@@ -6,14 +6,13 @@ import { busy, library } from './library'
 import Preview from './Preview.vue'
 import {
   advance,
-  editSpool,
-  expanded,
+  stockForm,
   inventory,
   loadError,
   loadInventory,
   sampleUrl,
   statusLabel,
-  type Spool,
+  type Product,
   type Status,
 } from './filaments'
 
@@ -22,9 +21,10 @@ watch(library, loadInventory, { immediate: true })
 const search = ref('')
 const soldOut = ref(false)
 const viewer = ref<HTMLDialogElement>()
-const viewedId = ref<number>()
-const spools = computed(() => inventory.value?.spools ?? [])
-const viewed = computed(() => spools.value.find((s) => s.id === viewedId.value))
+const viewedId = ref<string>()
+const products = computed(() => inventory.value?.products ?? [])
+const spools = computed(() => products.value.flatMap((p) => p.spools))
+const viewed = computed(() => products.value.find((p) => p.product_id === viewedId.value))
 watch(
   () => viewed.value?.image,
   (image) => {
@@ -67,31 +67,24 @@ function swatch(label: string) {
   const color = colors.get(name) ?? name
   return /^(?:#[a-f0-9]{6}|[a-z]+)$/.test(color) && CSS.supports('color', color) ? color : undefined
 }
-interface Group {
-  key: string
-  product: Spool
-  items: Spool[]
-  counts: Record<Status, number>
-}
 const groups = computed(() => {
-  const grouped = new Map<string, Group>()
   const term = search.value.toLowerCase().trim()
-  for (const spool of spools.value) {
-    const { brand, material, color, code } = spool
-    if (!`${brand} ${material} ${color} ${code ?? ''}`.toLowerCase().includes(term)) continue
-    const key = spool.product_id
-    let group = grouped.get(key)
-    if (!group) {
-      group = { key, product: spool, items: [], counts: { unopened: 0, in_use: 0, empty: 0 } }
-      grouped.set(key, group)
-    }
-    group.items.push(spool)
-    group.counts[spool.status]++
-  }
-  return [...grouped.values()].filter((g) => !soldOut.value || g.items.length === g.counts.empty)
+  return products.value.flatMap((product) => {
+    const { brand, material, color, code, spools } = product
+    if (!`${brand} ${material} ${color} ${code ?? ''}`.toLowerCase().includes(term)) return []
+    const counts: Record<Status, number> = { unopened: 0, in_use: 0, empty: 0 }
+    for (const spool of spools) counts[spool.status]++
+    if (soldOut.value && counts.empty !== spools.length) return []
+    return [{ product, counts }]
+  })
 })
-function toggle(key: string) {
-  if (!expanded.value.delete(key)) expanded.value.add(key)
+const expanded = ref<string>()
+const visibleSpools = computed(() => {
+  const items = products.value.find((p) => p.product_id === expanded.value)?.spools ?? []
+  return [...items].sort((a, b) => Number(a.status === 'empty') - Number(b.status === 'empty'))
+})
+function toggle(product: Product) {
+  expanded.value = expanded.value === product.product_id ? undefined : product.product_id
 }
 function clearFilters() {
   search.value = ''
@@ -104,10 +97,10 @@ function clearFilters() {
     <div class="heading">
       <h1>{{ t('filaments') }}</h1>
       <span v-if="inventory" class="summary">
-        {{ t('stockCount', { count: inStock }) }}
+        {{ t('productCount', { count: products.length }) }} · {{ t('stockCount', { count: inStock }) }}
         <span v-if="purchases"><b>·</b> {{ t('recordedCost', { amount: purchases }) }}</span>
       </span>
-      <button class="primary push" :disabled="!inventory || busy" @click="editSpool()">
+      <button class="primary push" :disabled="!inventory || busy" @click="stockForm({ mode: 'add' })">
         <Plus :size="19" />{{ t('addSpools') }}
       </button>
     </div>
@@ -115,7 +108,7 @@ function clearFilters() {
       <CircleAlert />{{ loadError }}<button class="link" @click="loadInventory">{{ t('retry') }}</button>
     </div>
     <div v-else-if="!inventory" class="empty">{{ t('loading') }}</div>
-    <div v-else-if="!spools.length" class="empty">
+    <div v-else-if="!products.length" class="empty">
       <SpoolIcon />
       <h2>{{ t('noSpools') }}</h2>
       <p>{{ t('spoolHint') }}</p>
@@ -148,17 +141,25 @@ function clearFilters() {
           <span>{{ t('filament') }}</span>
           <span v-for="label in statusLabel" :key="label">{{ t(label) }}</span>
         </div>
-        <article v-for="{ key, product, counts, items } in groups" :key>
+        <article
+          v-for="{ product, counts } in groups"
+          :key="product.product_id"
+          :data-testid="'product-' + product.product_id"
+        >
           <div class="group-row">
             <div class="stock-grid">
               <div class="product">
-                <ChevronRight :size="17" class="dim arrow" :class="{ expanded: expanded.has(key) }" />
+                <ChevronRight
+                  :size="17"
+                  class="dim arrow"
+                  :class="{ expanded: expanded === product.product_id }"
+                />
                 <button
                   v-if="product.image && !broken.has(product.image)"
                   class="sample"
-                  :aria-label="t('viewSample', { id: product.id })"
-                  :title="t('viewSample', { id: product.id })"
-                  @click="viewedId = product.id"
+                  :aria-label="t('viewSample')"
+                  :title="t('viewSample')"
+                  @click="viewedId = product.product_id"
                 >
                   <img
                     :src="sampleUrl(product)"
@@ -174,7 +175,11 @@ function clearFilters() {
                   :style="{ backgroundColor: swatch(product.color) }"
                 ></span>
                 <SpoolIcon v-else class="dim" :size="23" />
-                <button class="toggle" :aria-expanded="expanded.has(key)" @click="toggle(key)">
+                <button
+                  class="toggle"
+                  :aria-expanded="expanded === product.product_id"
+                  @click="toggle(product)"
+                >
                   <strong>{{ product.material }} · {{ product.color }}</strong>
                   <span class="dim"
                     >{{ product.brand
@@ -194,14 +199,31 @@ function clearFilters() {
                 {{ counts[status] }}
               </span>
             </div>
-            <button class="plain restock" :disabled="busy" @click="editSpool(product, true)">
-              <Plus :size="16" />{{ t('restock') }}
-            </button>
+            <div class="row product-actions">
+              <button class="plain restock" :disabled="busy" @click="stockForm({ mode: 'restock', product })">
+                <Plus :size="16" />{{ t('restock') }}
+              </button>
+              <button
+                class="icon"
+                :aria-label="t('editProduct')"
+                :title="t('editProduct')"
+                :disabled="busy"
+                @click="stockForm({ mode: 'product', product })"
+              >
+                <PencilLine />
+              </button>
+            </div>
           </div>
-          <div v-if="expanded.has(key)" class="details">
-            <div class="spool" v-for="spool in items" :key="spool.id" :data-testid="'spool-' + spool.id">
+          <div v-if="expanded === product.product_id" class="details">
+            <div
+              v-for="spool in visibleSpools"
+              :key="spool.id"
+              class="spool"
+              :class="{ depleted: spool.status === 'empty' }"
+              :data-testid="'spool-' + spool.id"
+            >
               <div class="row">
-                <strong>#{{ spool.id }}</strong>
+                <strong>{{ t('spoolNumber', { id: spool.id }) }}</strong>
                 <span class="state" :class="'is-' + spool.status">{{ t(statusLabel[spool.status]) }}</span>
               </div>
               <div class="dim readings">
@@ -224,7 +246,7 @@ function clearFilters() {
                   :aria-label="t('editSpool', { id: spool.id })"
                   :title="t('editSpool', { id: spool.id })"
                   :disabled="busy"
-                  @click="editSpool(spool)"
+                  @click="stockForm({ mode: 'spool', spool })"
                 >
                   <PencilLine />
                 </button>
@@ -273,15 +295,14 @@ function clearFilters() {
   text-align: center;
   gap: 0;
   padding: 14px 0 14px 20px;
-  width: calc(100% - 119px);
+  width: calc(100% - 144px);
 }
 .headings span:first-child {
   text-align: left;
   padding-left: 26px;
 }
 article,
-.details,
-.spool + .spool {
+.details {
   border-top: 1px solid var(--line);
 }
 .group-row,
@@ -340,9 +361,14 @@ article,
 .restock {
   color: var(--accent);
 }
+.product-actions {
+  margin-left: auto;
+  margin-right: 12px;
+  gap: 4px;
+}
 .restock {
-  margin: 0 auto;
   font-size: 13px;
+  padding: 0 8px;
 }
 .stock-count {
   font-weight: 600;
@@ -357,7 +383,7 @@ article,
   color: var(--soft);
 }
 .details {
-  padding: 0 20px 0 46px;
+  overflow: hidden;
   background: #fafbfc;
 }
 article:last-child .details {
@@ -365,10 +391,20 @@ article:last-child .details {
 }
 .spool {
   display: grid;
-  grid-template-columns: minmax(135px, 20%) 1fr auto;
+  grid-template-columns: minmax(177px, auto) 1fr auto;
   align-items: center;
-  padding: 11px 0;
+  padding: 11px 20px 11px 46px;
   gap: 10px;
+}
+.spool + .spool {
+  border-top: 1px solid var(--line);
+}
+.spool.depleted {
+  background: #f0f2f5;
+  color: #626b78;
+}
+.depleted .readings {
+  color: inherit;
 }
 .readings {
   gap: 3px 20px;
@@ -388,7 +424,7 @@ article:last-child .details {
 }
 .is-empty {
   color: #59616e;
-  background: #eceff3;
+  background: #e1e5ea;
 }
 .controls .outline {
   height: 34px;
@@ -409,8 +445,10 @@ article:last-child .details {
   .group-row {
     position: relative;
   }
-  .restock {
+  .product-actions {
     position: absolute;
+    margin-right: 0;
+    gap: 0;
     top: 10px;
     right: 6px;
   }
@@ -425,7 +463,7 @@ article:last-child .details {
   }
   .product {
     grid-column: 1/-1;
-    padding-right: 86px;
+    padding-right: 117px;
     gap: 6px;
   }
   .stock-count {
@@ -439,10 +477,8 @@ article:last-child .details {
     font-size: 12px;
     font-weight: 400;
   }
-  .details {
-    padding: 0 12px;
-  }
   .spool {
+    padding: 11px 12px;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 4px;
   }

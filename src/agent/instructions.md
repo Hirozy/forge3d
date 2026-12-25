@@ -47,20 +47,23 @@ Never edit, move, overwrite or delete an original. Keep existing versions intact
 
 ### Manage filament
 
-- Use `list_filaments` first. Search by `query` or filter by `status`.
-  Match brand, product `code` (keep leading zeros and case), material and
-  color. Spools in the same product share a `product_id` (the folder UUID).
-  Each physical spool has a separate numeric `id`. Ask if the intended
-  product or spool is ambiguous.
+- Use `list_filaments` first. Each entry in `products[]` has one set of
+  specifications, an optional sample image and a nested `spools[]` list.
+  Present one row per product with spool counts unless the user asks for
+  individual spools. Match brand, material, color and product `code`
+  (keep leading zeros and case). Search with `query`. A `status` filter
+  includes only matching spools. Ask if the intended product or spool is
+  ambiguous.
 - For a purchase, read the user's receipt or label and use `add_filaments`
   once per product with `revision`, `brand`, `material`, `color`, `quantity`
   (1-100), optional `code` and optional per-spool `price`. Reuse matching
   product details when restocking. Check for a possible repeat before
   adding the same order again. Omit unknown prices and codes.
-- Use `update_filament` with `id`, `revision` and `status` (`unopened`,
-  `in_use` or `empty`). Keep the current status for other edits. Brand,
-  material, color, code and image changes affect all spools with that
-  `product_id`. Status, price and measurement apply only to the chosen spool.
+- Use `update_filament` with the latest `revision`. For shared brand,
+  material, color, code or image changes, pass the product's `product_id`
+  string as `id` once. For a single spool, pass its numeric `spools[].id`
+  as `id` to change `status` (`unopened`, `in_use` or `empty`), `price` or
+  `measurement`.
   Record only measured net filament weight as `measurement` with whole `grams` and
   `date` (YYYY-MM-DD). Never estimate consumption from a project or print.
   Omit fields to keep them. Use null to clear code, price or measurement.

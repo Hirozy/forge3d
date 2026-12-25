@@ -1,7 +1,7 @@
 //! Read the product YAML files directly. A normal edit publishes just one
 //! file, while the first write of a legacy inventory publishes a whole tree.
 use super::{
-    FILE, FOLDER, Inventory, Product, Products, invalid_metadata, legacy, sample, validate,
+    FILE, FOLDER, Inventory, Product, Products, Target, invalid_metadata, legacy, sample, validate,
     workspace,
 };
 use crate::lock::{ensure_folder, lock_library, publish, publish_new};
@@ -146,13 +146,13 @@ pub fn list(root: &Path) -> Result<Inventory> {
     ))
 }
 
-pub fn image(root: &Path, id: u32) -> Result<(Vec<u8>, &'static str)> {
+pub fn image(root: &Path, target: Target) -> Result<(Vec<u8>, &'static str)> {
     let base = workspace(root)?;
     let dir = open_dir(&base, "")?;
     let before = Snapshot::load(&dir, root)?;
     for (key, product) in before.products()? {
-        if let Some(name) = product.image
-            && product.spools.iter().any(|s| s.id == id)
+        if target.matches(&key, &product)
+            && let Some(name) = product.image
         {
             if matches!(before, Snapshot::Legacy(_)) {
                 return Ok(sample::legacy(root, &name)?.into_parts());
@@ -163,8 +163,8 @@ pub fn image(root: &Path, id: u32) -> Result<(Vec<u8>, &'static str)> {
     }
     Err(AppError::new(
         "NOT_FOUND",
-        "No sample image for this spool.",
-        "该料卷没有示例图。",
+        "No sample image for this product.",
+        "该耗材没有示例图。",
     ))
 }
 

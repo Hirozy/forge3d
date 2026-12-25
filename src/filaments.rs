@@ -46,8 +46,8 @@ pub struct Update {
     material: Option<String>,
     /// Color shared by all spools of the product.
     color: Option<String>,
-    /// Supply the current status to keep it unchanged.
-    status: Status,
+    /// Physical spool status. Omit to keep it unchanged.
+    status: Option<Status>,
     /// Shared product code. Omit to keep it or pass null to clear it.
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<String>")]
@@ -125,29 +125,28 @@ struct Product {
 
 type Products = BTreeMap<String, Product>;
 
-// Keep the public inventory searchable by physical spool. The product UUID
-// identifies the group independently of its editable name and printed code.
+// A product is the unit of inventory. Expose its shared fields once,
+// keeping only physical measurements, price and status on the spools.
 #[derive(Debug, Serialize)]
-struct Row {
+struct InventoryProduct {
     product_id: String,
     #[serde(flatten)]
     label: Label,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
-    #[serde(flatten)]
-    spool: Spool,
+    spools: Vec<Spool>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Inventory {
     root: PathBuf,
     revision: String,
-    spools: Vec<Row>,
+    products: Vec<InventoryProduct>,
 }
 
 impl Inventory {
     fn new(root: PathBuf, revision: String, products: Products, legacy_prefix: &str) -> Self {
-        let mut spools = Vec::new();
+        let mut rows = Vec::with_capacity(products.len());
         for (product_id, product) in products {
             let image = product.image.map(|name| {
                 if product_id.starts_with("legacy-") {
@@ -156,33 +155,38 @@ impl Inventory {
                     format!("{FOLDER}/{product_id}/{name}")
                 }
             });
-            for mut spool in product.spools {
+            let mut spools = product.spools;
+            for spool in &mut spools {
                 // User-defined YAML keys belong on disk only.
                 spool.extra.clear();
                 if let Some(reading) = &mut spool.measurement {
                     reading.extra.clear();
                 }
-                spools.push(Row {
-                    product_id: product_id.clone(),
-                    label: product.label.clone(),
-                    image: image.clone(),
-                    spool,
-                });
             }
+            spools.sort_unstable_by_key(|s| s.id);
+            rows.push(InventoryProduct {
+                product_id,
+                label: product.label,
+                image,
+                spools,
+            });
         }
-        spools.sort_unstable_by_key(|row| row.spool.id);
+        rows.sort_unstable_by_key(|p| p.spools.first().map(|s| s.id));
         Self {
             root,
             revision,
-            spools,
+            products: rows,
         }
     }
 
     pub fn filter(mut self, query: &str, status: Option<Status>) -> Self {
         let term = query.trim().to_lowercase();
-        self.spools.retain(|row| {
-            let s = &row.label;
-            status.is_none_or(|state| row.spool.status == state)
+        self.products.retain_mut(|product| {
+            if let Some(state) = status {
+                product.spools.retain(|s| s.status == state);
+            }
+            let s = &product.label;
+            !product.spools.is_empty()
                 && (term.is_empty()
                     || format!(
                         "{} {} {} {}",
@@ -195,6 +199,23 @@ impl Inventory {
                     .contains(&term))
         });
         self
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Target {
+    Spool(u32),
+    Product(String),
+}
+
+impl Target {
+    // Match only known inventory entries. A supplied ID is never a path.
+    fn matches(&self, key: &str, product: &Product) -> bool {
+        match self {
+            Self::Product(id) => key == id,
+            Self::Spool(id) => product.spools.iter().any(|s| s.id == *id),
+        }
     }
 }
 
@@ -358,7 +379,7 @@ pub fn add(root: &Path, req: Add, image: Option<sample::Sample>) -> Result<Inven
 
 pub fn update(
     root: &Path,
-    id: u32,
+    target: Target,
     req: Update,
     image: Option<sample::Sample>,
 ) -> Result<Inventory> {
@@ -369,42 +390,56 @@ pub fn update(
             "请只选择更换或移除示例图中的一项。",
         ));
     }
+    if matches!(target, Target::Product(_))
+        && (req.status.is_some() || req.measurement.is_some() || req.price.is_some())
+    {
+        return Err(AppError::new(
+            "INVALID_ARGUMENT",
+            "Use a numeric spool ID to change its status, price or measurement.",
+            "修改状态、购入价或称重时，请指定料卷的数字编号。",
+        ));
+    }
     store::edit(root, &req.revision, image.as_ref(), |products| {
-        let (product_id, product, position) = products
+        let (product_id, product) = products
             .iter_mut()
-            .find_map(|(key, p)| {
-                let position = p.spools.iter().position(|s| s.id == id)?;
-                Some((key.clone(), p, position))
-            })
+            .find(|(key, product)| target.matches(key, product))
             .ok_or_else(|| {
                 AppError::new(
                     "NOT_FOUND",
-                    format!("Spool {id} was not found."),
-                    format!("找不到编号为 {id} 的料卷。"),
+                    "The filament product or spool was not found.",
+                    "找不到指定的耗材或料卷。",
                 )
             })?;
-        let spool = &mut product.spools[position];
-        let mut measurement = req.measurement;
-        if let Some(Some(reading)) = &mut measurement {
-            if !reading.extra.is_empty() {
-                return Err(AppError::new(
-                    "INVALID_REQUEST",
-                    "Only grams and date are accepted for a measurement.",
-                    "称重记录仅支持净重和日期。",
-                ));
+        let product_id = product_id.clone();
+        if let Target::Spool(id) = target {
+            let spool = product
+                .spools
+                .iter_mut()
+                .find(|s| s.id == id)
+                .ok_or_else(invalid_metadata)?;
+            if let Some(mut measurement) = req.measurement {
+                if let Some(reading) = &mut measurement {
+                    if !reading.extra.is_empty() {
+                        return Err(AppError::new(
+                            "INVALID_REQUEST",
+                            "Only grams and date are accepted for a measurement.",
+                            "称重记录仅支持净重和日期。",
+                        ));
+                    }
+                    if let Some(previous) = spool.measurement.take() {
+                        reading.extra = previous.extra;
+                    }
+                }
+                spool.measurement = measurement;
             }
-            if let Some(previous) = spool.measurement.take() {
-                reading.extra = previous.extra;
+            if let Some(price) = req.price {
+                spool.price = price;
             }
+            if let Some(status) = req.status {
+                spool.status = status;
+            }
+            spool.validate()?;
         }
-        if let Some(price) = req.price {
-            spool.price = price;
-        }
-        if let Some(reading) = measurement {
-            spool.measurement = reading;
-        }
-        spool.status = req.status;
-        spool.validate()?;
 
         let label = &mut product.label;
         if let Some(value) = req.brand {

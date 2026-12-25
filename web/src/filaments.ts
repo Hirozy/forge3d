@@ -1,4 +1,4 @@
-import { ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { t } from './i18n'
 import { api, ApiError, close, notify, run, show, writable } from './library'
 
@@ -6,27 +6,35 @@ export const statusLabel = { unopened: 'unopened', in_use: 'in_use', empty: 'spo
 export type Status = keyof typeof statusLabel
 export interface Spool {
   id: number
+  status: Status
+  price?: number
+  measurement?: { grams: number; date: string }
+}
+export interface Product {
   product_id: string
   brand: string
   material: string
   color: string
   code?: string
   image?: string
-  status: Status
-  price?: number
-  measurement?: { grams: number; date: string }
+  spools: Spool[]
 }
 interface Inventory {
   revision: string
-  spools: Spool[]
+  products: Product[]
 }
 export const inventory = shallowRef<Inventory>()
 export const loadError = ref('')
 const path = '/filaments'
 let serial = 0
 
-export function sampleUrl(spool?: Pick<Spool, 'id' | 'image'>) {
-  return spool?.image ? '/api/v1/filaments/' + spool.id + '/image?v=' + encodeURIComponent(spool.image) : ''
+export function sampleUrl(product?: Product) {
+  return product?.image
+    ? '/api/v1/filaments/' +
+        encodeURIComponent(product.product_id) +
+        '/image?v=' +
+        encodeURIComponent(product.image)
+    : ''
 }
 
 export async function loadInventory() {
@@ -44,20 +52,35 @@ export async function loadInventory() {
 }
 
 // Pin both the values and the revision while the form is open.
-export const spoolDraft = shallowRef<Partial<Spool> & { revision: string }>()
-export function editSpool(spool?: Spool, restock = false) {
+type Draft =
+  | { mode: 'add' }
+  | { mode: 'restock' | 'product'; product: Product }
+  | { mode: 'spool'; spool: Spool }
+export const spoolDraft = shallowRef<Draft & { revision: string }>()
+export const stockTitle = computed(() => {
+  const draft = spoolDraft.value
+  switch (draft?.mode) {
+    case 'spool':
+      return t('editSpool', { id: draft.spool.id })
+    case 'product':
+      return t('editProduct')
+    case 'restock':
+      return t('restock')
+    default:
+      return t('addSpools')
+  }
+})
+
+export function stockForm(draft: Draft) {
   if (!inventory.value) return
   const revision = inventory.value.revision
   writable(() => {
-    spoolDraft.value =
-      restock && spool
-        ? { revision, brand: spool.brand, material: spool.material, color: spool.color, code: spool.code }
-        : { revision, ...spool }
+    spoolDraft.value = { ...draft, revision }
     show('spool')
   })
 }
 
-export async function saveInventory(revision: string, values: object, id?: number, image?: File) {
+export async function saveInventory(revision: string, values: object, id?: number | string, image?: File) {
   try {
     const data = { revision, ...values }
     const form = new FormData()
@@ -66,7 +89,7 @@ export async function saveInventory(revision: string, values: object, id?: numbe
       form.append('image', image)
     }
     const result = await api<Inventory>(
-      id ? path + '/' + id : path,
+      id ? path + '/' + encodeURIComponent(id) : path,
       image ? form : data,
       id ? 'PATCH' : 'POST',
     )
@@ -100,7 +123,6 @@ export function productKey({
   material,
   color,
   code,
-}: Pick<Spool, 'brand' | 'material' | 'color' | 'code'>) {
+}: Pick<Product, 'brand' | 'material' | 'color' | 'code'>) {
   return JSON.stringify([brand.toLowerCase(), material.toLowerCase(), color.toLowerCase(), code || ''])
 }
-export const expanded = ref(new Set<string>())

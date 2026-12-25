@@ -55,7 +55,7 @@ import Preview from './Preview.vue'
 import FileUpload from './FileUpload.vue'
 import AgentSetup from './AgentSetup.vue'
 import SpoolForm from './SpoolForm.vue'
-import { spoolDraft } from './filaments'
+import { stockTitle } from './filaments'
 
 const emit = defineEmits<{ visit: [model: Model] }>()
 const dialog = ref<HTMLDialogElement>()
@@ -66,7 +66,7 @@ const titles = computed(() => ({
   index: t('dialogIndexTitle'),
   settings: t('settings'),
   agent: t('agentInit'),
-  spool: spoolDraft.value?.id ? t('editSpool', { id: spoolDraft.value.id }) : t('addSpools'),
+  spool: stockTitle.value,
   import: t('importModel'),
   assets: t('addAttachments'),
   originals: t('addOriginals'),

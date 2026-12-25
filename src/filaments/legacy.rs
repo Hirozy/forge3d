@@ -66,7 +66,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Products> {
 #[cfg(test)]
 mod tests {
     use super::parse;
-    use crate::filaments::{add, image, list, update};
+    use crate::filaments::{Target, add, image, list, update};
     use serde_json::{from_value, json, to_value};
     use sha2::{Digest, Sha256};
     use std::{fs, io::Cursor};
@@ -96,18 +96,18 @@ spools:
         fs::write(&file, &old).unwrap();
         let before = to_value(list(root).unwrap()).unwrap();
         assert_eq!(to_value(list(root).unwrap()).unwrap(), before);
-        assert_eq!(image(root, 2).unwrap().0, bytes);
+        assert_eq!(image(root, Target::Spool(2)).unwrap().0, bytes);
         assert!(!root.join("Filaments").exists());
         let edit = from_value(json!({"revision":before["revision"],"status":"empty"})).unwrap();
-        let saved = to_value(update(root, 1, edit, None).unwrap()).unwrap();
-        let rows = &saved["spools"];
-        assert_eq!(rows[0]["status"], "empty");
-        assert_eq!(rows[1]["status"], "unopened");
-        assert_eq!(rows[0]["product_id"], rows[1]["product_id"]);
-        assert_ne!(rows[0]["product_id"], rows[2]["product_id"]);
+        let saved = to_value(update(root, Target::Spool(1), edit, None).unwrap()).unwrap();
+        let rows = &saved["products"];
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["spools"][0]["status"], "empty");
+        assert_eq!(rows[0]["spools"][1]["status"], "unopened");
+        assert_ne!(rows[0]["product_id"], rows[1]["product_id"]);
         let id = rows[0]["product_id"].as_str().unwrap();
         assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
-        assert_eq!(rows[1]["image"], format!("Filaments/{id}/sample.png"));
+        assert_eq!(rows[0]["image"], format!("Filaments/{id}/sample.png"));
         let yaml = root.join("Filaments").join(id).join("filament.yaml");
         let doc: serde_yaml::Value = serde_yaml::from_slice(&fs::read(yaml).unwrap()).unwrap();
         assert_eq!(doc["code"], "001");
@@ -115,7 +115,7 @@ spools:
         assert_eq!(doc["spools"][0]["lot"], "0008");
         assert!(doc["spools"][0].get("brand").is_none());
         assert_eq!(to_value(list(root).unwrap()).unwrap(), saved);
-        assert_eq!(image(root, 1).unwrap().0, bytes);
+        assert_eq!(image(root, Target::Spool(1)).unwrap().0, bytes);
         assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
         assert_eq!(fs::read_to_string(file).unwrap(), old);
     }
