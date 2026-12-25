@@ -51,7 +51,7 @@ fn stock_and_weigh_individual_spools_across_rebuilds() {
     assert_eq!(
         actual["products"],
         json!([{
-            "product_id":product, "brand":"Demo", "material":"PLA", "color":"白色",
+            "product_id":product, "brand":"Demo", "material":"PLA", "color":"白色", "images":[],
             "spools":[
                 {"id":1,"status":"unopened","price":88.99},
                 {"id":2,"status":"in_use","price":88.99,"measurement":{"grams":205,"date":"2024-02-29"}}
@@ -131,7 +131,10 @@ fn sample_is_scoped_to_the_product_and_cannot_overwrite_an_existing_file() {
         ::image::DynamicImage::new_rgb8(width, 1)
             .write_to(&mut bytes, ::image::ImageFormat::Png)
             .unwrap();
-        sample::from_bytes(bytes.into_inner()).unwrap()
+        sample::Upload {
+            replace_cover: true,
+            photos: vec![sample::from_bytes(bytes.into_inner()).unwrap()],
+        }
     };
     let a = add(root, batch("missing"), Some(photo(1))).unwrap();
     let mut next = batch(&a.revision);
@@ -150,16 +153,16 @@ fn sample_is_scoped_to_the_product_and_cannot_overwrite_an_existing_file() {
     let bytes = fs::read(&original).unwrap();
     let moved = update(root, Target::Spool(1), change(&b.revision), Some(photo(3))).unwrap();
     assert_eq!(
-        image(root, Target::Spool(1)).unwrap(),
-        image(root, Target::Spool(2)).unwrap()
+        image(root, Target::Spool(1), 0).unwrap(),
+        image(root, Target::Spool(2), 0).unwrap()
     );
     assert_ne!(moved.products[0].image, b.products[0].image);
     assert_eq!(moved.products[1].image, b.products[1].image);
     assert_eq!(fs::read(original).unwrap(), bytes);
     assert_eq!(fs::read(&other).unwrap(), content);
     assert_ne!(
-        image(root, Target::Spool(1)).unwrap().0,
-        image(root, Target::Spool(3)).unwrap().0
+        image(root, Target::Spool(1), 0).unwrap().0,
+        image(root, Target::Spool(3), 0).unwrap().0
     );
     let remove =
         from_value(json!({"revision":moved.revision,"status":"unopened","remove_image":true}))
@@ -414,4 +417,101 @@ fn shared_changes_never_overwrite_individual_spool_records() {
         );
     }
     assert_eq!(list(root).unwrap().revision, edited.revision);
+}
+
+#[test]
+fn deleted_spools_leave_inventory_but_keep_their_records_and_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let first = add(root, batch("missing"), None).unwrap();
+    let id = first.products[0].product_id.clone();
+    let target = || Target::Product(id.clone());
+    let single = delete(root, Target::Spool(2), &first.revision).unwrap();
+    assert_eq!(single.products[0].spools.len(), 1);
+    assert_eq!(single.products[0].spools[0].id, 1);
+    assert_eq!(
+        delete(root, target(), &first.revision).unwrap_err().code,
+        "METADATA_CONFLICT"
+    );
+    assert_eq!(
+        update(root, Target::Spool(2), change(&single.revision), None)
+            .unwrap_err()
+            .code,
+        "NOT_FOUND"
+    );
+    let restock = add(root, batch(&single.revision), None).unwrap();
+    assert_eq!(restock.products[0].spools[1].id, 3);
+    let gone = delete(root, target(), &restock.revision).unwrap();
+    assert!(list(root).unwrap().products.is_empty());
+    assert_eq!(
+        delete(root, target(), &gone.revision).unwrap_err().code,
+        "NOT_FOUND"
+    );
+    let original = fs::read(product_path(root, &id)).unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_slice(&original).unwrap();
+    assert!(
+        yaml["spools"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .all(|s| s["deleted"] == true && s["price"] == 88.99)
+    );
+    let fresh = add(root, batch(&gone.revision), None).unwrap();
+    assert_ne!(fresh.products[0].product_id, id);
+    assert_eq!(fresh.products[0].spools[0].id, 5);
+    assert_eq!(fs::read(product_path(root, &id)).unwrap(), original);
+    assert_eq!(
+        to_value(list(root).unwrap()).unwrap(),
+        to_value(fresh).unwrap()
+    );
+}
+
+#[test]
+fn gallery_changes_preserve_order_and_reject_bad_indices_and_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let photo = |width| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        ::image::DynamicImage::new_rgb8(width, 1)
+            .write_to(&mut bytes, ::image::ImageFormat::Png)
+            .unwrap();
+        sample::from_bytes(bytes.into_inner())
+    };
+    let upload = sample::batch(vec![1, 2, 3, 2], false, photo).unwrap();
+    let first = add(root, batch("missing"), upload).unwrap();
+    let product = &first.products[0];
+    let target = || Target::Product(product.product_id.clone());
+    assert_eq!(product.images.len(), 3);
+    for (i, path) in product.images.iter().enumerate() {
+        assert_eq!(
+            fs::read(root.join(path)).unwrap(),
+            image(root, target(), i).unwrap().0
+        );
+    }
+    assert_eq!(image(root, target(), 3).unwrap_err().code, "NOT_FOUND");
+    let edit = |indices: Vec<usize>| {
+        from_value(json!({"revision":first.revision,"remove_image_indices":indices})).unwrap()
+    };
+    assert!(update(root, target(), edit(vec![1, 3]), None).is_err());
+    assert_eq!(list(root).unwrap().revision, first.revision);
+    let next = update(
+        root,
+        target(),
+        edit(vec![0, 2]),
+        sample::batch(vec![4], false, photo).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(next.products[0].images.len(), 2);
+    assert_eq!(next.products[0].image.as_ref(), Some(&product.images[1]));
+    assert!(update(root, target(), edit(vec![1]), None).is_err());
+    assert_eq!(list(root).unwrap().revision, next.revision);
+    let gone = delete(root, target(), &next.revision).unwrap();
+    assert!(gone.products.is_empty());
+    assert!(image(root, target(), 0).is_err());
+    assert!(product.images.iter().all(|path| root.join(path).is_file()));
+    let yaml = product_path(root, &product.product_id);
+    let mut data: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&yaml).unwrap()).unwrap();
+    data["additional_images"][0] = "../sample.png".into();
+    fs::write(yaml, serde_yaml::to_string(&data).unwrap()).unwrap();
+    assert_eq!(list(root).unwrap_err().code, "INVALID_METADATA");
 }

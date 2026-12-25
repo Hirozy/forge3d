@@ -1,9 +1,11 @@
 // Run after building the embedded UI and binary: node web/smoke.mjs [screenshot-dir]
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { access, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { strToU8, zipSync } from 'fflate'
 import { chromium } from 'playwright-core'
@@ -203,6 +205,51 @@ async function checkLanguages(page, url) {
   await page.close()
 }
 
+// The user's agent runs independently of the web server and writes to the same library.
+async function attachSamples(productId, paths) {
+  const child = spawn(binary, ['--root', root, 'mcp'], {
+    cwd: scratch,
+    env: { ...process.env, HOME: scratch, USERPROFILE: scratch },
+    stdio: ['pipe', 'pipe', 'inherit'],
+    timeout: 15000,
+  })
+  const closed = once(child, 'close')
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  let id = 0
+  const send = (message) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
+  async function request(method, params) {
+    send({ id: ++id, method, params })
+    while (true) {
+      const { value: line, done } = await lines.next()
+      if (done) assert.fail('MCP exited without responding to ' + method)
+      const response = JSON.parse(line)
+      if (response.id !== id) continue
+      assert(!response.error && !response.result.isError, line)
+      return response.result
+    }
+  }
+  try {
+    await request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'smoke', version: '1' },
+    })
+    send({ method: 'notifications/initialized' })
+    const { structuredContent: stock } = await request('tools/call', {
+      name: 'list_filaments',
+      arguments: {},
+    })
+    const { structuredContent: saved } = await request('tools/call', {
+      name: 'update_filament',
+      arguments: { revision: stock.revision, id: productId, image_paths: paths },
+    })
+    assert.equal(saved.products.find((p) => p.product_id === productId).images.length, paths.length)
+  } finally {
+    child.stdin.end()
+    await closed
+  }
+}
+
 async function checkFilaments(page, url) {
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
@@ -244,6 +291,7 @@ async function checkFilaments(page, url) {
   assert.equal(await product.locator('.spool').count(), 0)
   await access(join(productDir, 'filament.yaml'))
   assert.equal(initial[0].image, `Filaments/${productId}/sample.png`)
+  assert.deepEqual(initial[0].images, [initial[0].image])
   assert.deepEqual(await readFile(join(productDir, 'sample.png')), pixel)
   assert.equal(initial[0].code, '00123')
   assert.equal(initial[0].spools.length, 2)
@@ -271,14 +319,22 @@ async function checkFilaments(page, url) {
   await dialog.getByRole('group', { name: 'Product details' }).waitFor()
   assert.equal(await dialog.getByLabel('Spool status').count(), 0)
   assert.equal(await dialog.getByLabel('Filament code').inputValue(), '00123')
-  const replacement = await page.evaluate(() => {
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 32
-    canvas.getContext('2d').fillRect(0, 0, 32, 32)
-    return canvas.toDataURL().split(',')[1]
-  })
-  await picker.setInputFiles({ ...photo, buffer: Buffer.from(replacement, 'base64') })
-  await sample.evaluate((image) => image.decode())
+  const photos = await page.evaluate(() =>
+    [32, 48].map((size) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = size
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = size === 32 ? '#344155' : '#e07832'
+      ctx.fillRect(0, 0, size, size)
+      return canvas.toDataURL().split(',')[1]
+    }),
+  )
+  await button('Remove image 1').click()
+  await picker.setInputFiles(
+    photos.map((data, i) => ({ ...photo, name: 'sample' + i + '.png', buffer: Buffer.from(data, 'base64') })),
+  )
+  assert.equal(await sample.count(), 2)
+  await sample.last().evaluate((image) => image.decode())
   await checkLayout(page, 'edit-product-en')
   await submit()
   await dialog.waitFor({ state: 'hidden' })
@@ -295,6 +351,23 @@ async function checkFilaments(page, url) {
   await first.getByText('Weighed 245 g on 2025-03-19').waitFor()
   assert.match(await page.locator('.summary').innerText(), /1 product.*2 spools in stock.*137.00/)
   await checkLayout(page, 'filaments-en')
+  await button('Filament details').click()
+  await dialog.getByText('00123').waitFor()
+  assert.equal(await dialog.locator('input,select').count(), 0)
+  assert.equal(await dialog.locator('.strip button').count(), 2)
+  const displayedWidth = () =>
+    dialog.locator('.stage img').evaluate(async (image) => {
+      await image.decode()
+      return image.naturalWidth
+    })
+  await button('Next image').click()
+  assert.equal(await displayedWidth(), 48)
+  await page.keyboard.press('ArrowLeft')
+  assert.equal(await displayedWidth(), 32)
+  await dialog.locator('.strip button').last().click()
+  assert.equal(await displayedWidth(), 48)
+  await checkLayout(page, 'filament-details-en')
+  await page.keyboard.press('Escape')
   await page.getByTestId('language').selectOption('zh-CN')
   await button('标记耗尽').click()
   await product.locator('.stock-count').last().getByText('已耗尽').waitFor({ state: 'attached' })
@@ -316,6 +389,7 @@ async function checkFilaments(page, url) {
   await dialog.waitFor({ state: 'hidden' })
   const restocked = (await stock()).products
   assert.equal(restocked.length, 1)
+  assert.equal(restocked[0].images.length, 2)
   assert(restocked[0].image.startsWith(`Filaments/${productId}/sample-`))
   assert.equal(restocked[0].spools.length, 3)
   assert(
@@ -329,6 +403,11 @@ async function checkFilaments(page, url) {
   await toggle.click()
   assert.deepEqual(await spoolOrder(), ['spool-2', 'spool-3', 'spool-1'])
   await checkLayout(page, 'filaments-zh')
+  await button('查看示例图').click()
+  await button('下一张').click()
+  assert.equal(await displayedWidth(), 48)
+  await checkLayout(page, 'filament-details-zh')
+  await page.keyboard.press('Escape')
   await button('已无库存').click()
   await page.getByText('没有符合条件的耗材').waitFor()
   await button('清除搜索和筛选').click()
@@ -342,14 +421,16 @@ async function checkFilaments(page, url) {
   assert.deepEqual(await spoolOrder(), ['spool-1', 'spool-2', 'spool-3'])
   assert.equal(await rowColor(first), await rowColor(second))
   await editProduct()
-  const currentImage = await sample.getAttribute('src')
+  const currentImage = await sample.first().getAttribute('src')
   await dialog.getByLabel('耗材编码').fill('AB-007')
-  assert.equal(await sample.getAttribute('src'), currentImage)
-  await button('移除图片').click()
-  assert.equal(await sample.count(), 0)
+  assert.equal(await sample.first().getAttribute('src'), currentImage)
+  await button('移除图片 1').click()
+  assert.equal(await sample.count(), 1)
   await button('撤销').click()
-  await sample.evaluate((image) => image.decode())
-  await button('移除图片').click()
+  await sample.first().evaluate((image) => image.decode())
+  assert.equal(await sample.count(), 2)
+  await button('移除图片 1').click()
+  await button('移除图片 2').click()
   await submit()
   await product.getByText('AB-007').waitFor()
   const edited = (await stock()).products[0]
@@ -366,6 +447,22 @@ async function checkFilaments(page, url) {
   )
   assert.match(await readFile(join(productDir, 'filament.yaml'), 'utf8'), /AB-007/)
   assert.equal(await page.locator('.sample').count(), 0)
+  await button('耗材详情').click()
+  await dialog.getByText('AB-007').waitFor()
+  await dialog.getByText('暂无示例图').waitFor()
+  assert.equal(await dialog.locator('.stage').count(), 0)
+  await checkLayout(page, 'filament-no-images-zh')
+  const paths = ['sample-a.png', 'sample-b.png']
+  for (const [index, name] of paths.entries()) {
+    await writeFile(join(root, name), Buffer.from(photos[index], 'base64'))
+  }
+  await attachSamples(productId, paths)
+  await dialog.locator('.stage img').waitFor()
+  assert.equal(await displayedWidth(), 32)
+  await button('下一张').click()
+  assert.equal(await displayedWidth(), 48)
+  assert.deepEqual((await stock()).products[0].spools, edited.spools)
+  await button('关闭').click()
 
   // Same label, different code: add a separate product without altering existing spools.
   const search = page.getByLabel('搜索品牌、材质、颜色或耗材编码')
@@ -414,6 +511,16 @@ async function checkFilaments(page, url) {
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: /PETG/ }).waitFor()
   assert.equal((await stock()).products[0].color, '墨黑')
+  const material = page.getByLabel('按耗材类型筛选')
+  await material.selectOption({ label: 'PLA Matte' })
+  assert.equal(await rows.count(), 2)
+  await search.fill('esun')
+  await page.getByText('没有符合条件的耗材').waitFor()
+  await button('清除搜索和筛选').click()
+  assert.equal(await material.inputValue(), '')
+  assert.equal(await rows.count(), 3)
+  await material.selectOption({ label: 'PETG' })
+  assert.equal(await rows.count(), 1)
   await search.fill('esun')
   assert.equal(await page.getByRole('button', { name: /PLA Matte/ }).count(), 0)
   await page.getByRole('button', { name: /PETG/ }).click()
@@ -421,10 +528,36 @@ async function checkFilaments(page, url) {
   await button('标记耗尽').click()
   await page.getByTestId('spool-5').getByText('已耗尽').waitFor()
   await button('清除搜索').click()
+  await material.selectOption('')
   await checkLayout(page, 'filaments-stock-zh')
   await button('已无库存').click()
   await page.getByRole('button', { name: /PETG/ }).waitFor()
   assert.equal(await page.getByRole('button', { name: /PLA Matte/ }).count(), 0)
+  await button('删除料卷 #5').click()
+  await dialog.getByText(/最后一卷/).waitFor()
+  await button('取消').click()
+  assert.equal((await stock()).products.length, 3)
+  await button('删除料卷 #5').click()
+  await button('确认删除').click()
+  await page.getByText('没有符合条件的耗材').waitFor()
+  await button('清除搜索和筛选').click()
+  await product.locator('.toggle').click()
+  await button('删除料卷 #2').click()
+  await button('确认删除').click()
+  await second.waitFor({ state: 'detached' })
+  assert.deepEqual(await spoolOrder(), ['spool-1', 'spool-3'])
+  assert.match(await page.locator('.summary').innerText(), /105.26/)
+  await product.getByRole('button', { name: '耗材详情' }).click()
+  await button('删除耗材').click()
+  await dialog.getByText(/全部 2 卷/).waitFor()
+  await checkLayout(page, 'delete-filament-zh')
+  await button('确认删除').click()
+  await product.waitFor({ state: 'detached' })
+  await page.reload()
+  await toggle.waitFor()
+  assert.equal(await rows.count(), 1)
+  assert.equal((await stock()).products[0].product_id, other.product_id)
+  await access(join(productDir, 'filament.yaml'))
   assert.deepEqual(errors, [])
   await page.close()
 }

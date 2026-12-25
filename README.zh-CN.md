@@ -142,7 +142,11 @@ Forge3D 逐个检查文件，将通过检查的原件复制到当前模型的 `o
 
 点击每行右侧的铅笔图标，可以修改该卷的购入价、状态和称重记录。需要称重时，扣除空盘重量，按整克填写耗材净重和称重日期。Forge3D 只保留最近一次实测记录，清空净重并保存即可移除。切片和打印不会自动扣减库存，也不会推算剩余克数。
 
-入库或编辑耗材时，点击「选择图片」，可以上传耗材照片或打印色卡。点击列表中的缩略图可查看大图。品牌、材质、颜色和编码一致的料卷共用一张示例图，补货时自动沿用。更换或移除图片对同款料卷一起生效。Forge3D 会复制 JPEG、PNG 或 WebP 原图，文件最大 16 MiB，最多 2500 万像素。移除示例图后，磁盘上的图片副本仍会保留。
+在「全部耗材类型」中选择完整的材质名称，可同时使用搜索和「已无库存」筛选。点击「详情」或缩略图即可查看品牌、材质、颜色、编码和各状态的卷数。图库只展示你或 Agent 关联的图片。如果看到「暂无示例图」，可以在「编辑耗材」中添加图片，或让 Agent 关联你提供的图片。已打开的详情页会自动刷新。通过缩略图、切换按钮或键盘左右方向键浏览图片。
+
+入库或编辑耗材时，点击「添加图片」可一次选择多张耗材照片或打印色卡。同款耗材共用图库，补货时自动沿用。第一张图片为封面，新图追加到末尾。移除图片后，磁盘上的副本仍会保留。支持 JPEG、PNG 和 WebP，每张不超过 16 MiB、2500 万像素。每次最多上传 16 张，合计不超过 64 MiB。
+
+点击料卷行右侧的垃圾桶可删除单卷。在「耗材详情」中点击「删除耗材」可删除整款。确认前请核对删除范围。删除最后一卷后，该款耗材会从库存中移除。已删除的料卷不计入库存和购入金额，编号不再分配，记录和图片仍保留在磁盘上。用完的料卷可选择「标记耗尽」保留在列表中。
 
 也可以让能读图并访问本地文件的 Agent 管理库存。例如「把订单里的两卷耗材入库，用我另外发的打印色卡作为示例图」。Agent 负责识别订单并调用库存工具，只有指定的示例图需要存入耗材库。
 
@@ -258,7 +262,8 @@ args = ["mcp"]
 | 查看或搜索耗材 | `list_filaments` | `GET /filaments` 返回全部库存 |
 | 批量入库同款耗材 | `add_filaments` | `POST /filaments` |
 | 更新单卷耗材或同款共享信息 | `update_filament` | `PATCH /filaments/{id}` |
-| 查看耗材示例图 | 以 `root` 为根目录读取返回的 `image` 路径 | `GET /filaments/{id}/image` |
+| 查看耗材示例图 | 以 `root` 为根目录读取 `images[]` 中的路径 | `GET /filaments/{id}/image?index=0` |
+| 删除整款耗材或单卷 | `delete_filament` | `DELETE /filaments/{id}` |
 | 导入本机工程 | — | `POST /models/import`，使用 `multipart/form-data` 提交 `name`、`files` 和可选的 `url` |
 | 追加原始文件 | — | `POST /models/{n}/originals`，使用 `multipart/form-data` 的 `file` 字段，每次提交一个 3MF 原件 |
 | 上传附件 | — | `POST /models/{n}/assets`，使用 `multipart/form-data` 的 `file` 字段，每次提交一个文件 |
@@ -267,13 +272,15 @@ args = ["mcp"]
 
 通过 HTTP 导入工程、上传附件、更新模型、创建副本或删除工作文件前，须先建立索引。下载附件、查看图片或视频时，查询参数 `path` 使用模型内的相对路径。图片还需指定 `kind`，可选 `cover`（封面）、`plate`（打印盘）、`picture`（作者展示图）或 `asset`（图片附件）。用 `plate` 参数指定盘号或从 1 开始的展示图序号。
 
-Web 和 MCP 的库存结果按款返回，`products[]` 中每款耗材只出现一次，包含 `product_id`、规格、可选的 `image` 和料卷列表 `spools[]`。调用 `list_filaments` 时，可用 `query` 搜索品牌、材质、颜色或编码。指定 `status` 时，只返回符合该状态的料卷，省略没有匹配料卷的款式。
+Web 和 MCP 的库存结果按款返回，`products[]` 中每款耗材只出现一次，包含 `product_id`、规格、有序图库 `images[]` 和料卷列表 `spools[]`。为兼容旧版，`image` 仍返回第一张图片。图片序号从 0 开始，省略时返回封面。调用 `list_filaments` 时，可用 `query` 搜索品牌、材质、颜色或编码，用 `material` 匹配完整的材质名称，忽略大小写。指定 `status` 时，只返回符合该状态的料卷，省略没有匹配料卷的款式。
 
 写入时传回最新的库存 `revision`。使用 `update_filament` 或 HTTP PATCH 时，修改共享资料请将 `id` 设为耗材的 `product_id` 字符串。修改单卷的购入价、状态或称重时，使用数字编号 `spools[].id`。MCP 无须启动网页或建立索引。通过 HTTP 修改库存前须先建立索引，并传入 `GET /filaments` 返回的 `revision`。
 
 入库时传入 `brand`、`material`、`color`、`quantity`（1 至 100），还可填写耗材编码 `code`（最多 80 个字符的字符串，如 `"00123"`）和每卷购入价 `price`。更新单卷时只传入要修改的字段。`status` 可取 `unopened`、`in_use` 或 `empty`。称重时可传 `"measurement":{"grams":245,"date":"2025-03-19"}`。将 `code`、`measurement` 或 `price` 设为 `null` 可清空对应记录。遇到 `METADATA_CONFLICT` 时请重新读取库存并核对后再试。
 
-通过 MCP 添加或更换示例图时，给 `add_filaments` 或 `update_filament` 传入 `image_path`，填写本地普通文件的绝对路径，或相对于 `list_filaments` 返回的工作目录 `root` 的路径。这个目录可能与模型库根目录不同。HTTP 只接受文件上传。使用 `multipart/form-data`，将 JSON 请求体放在文本字段 `data` 中，图片文件放在 `image` 中。移除示例图时，使用这款耗材的 `product_id` 更新，传入 `"remove_image":true` 并省略图片。
+通过 MCP 追加图片时，给 `add_filaments` 或 `update_filament` 传入 `image_paths`，填写本地普通文件的绝对路径，或相对于 `list_filaments` 返回的工作目录 `root` 的路径。HTTP 只接受文件上传。使用 `multipart/form-data`，将 JSON 放入 `data` 字段，每张图片单独使用一个 `images` 字段。更新时可用 `remove_image_indices` 指定要移除的图片序号，从 0 开始，先移除再追加。MCP 的 `image_path` 或 HTTP 的 `image` 仅替换封面。移除封面时，除版本和目标外仅传入 `"remove_image":true`。
+
+调用 `delete_filament` 时传入 `revision` 和 `id`。使用 HTTP DELETE 时，在 JSON 请求体中传入 `revision`。使用数字料卷编号只删除单卷。使用耗材的 `product_id` 会删除该款全部料卷，包括被状态筛选隐藏的料卷。
 
 调用 `/trash` 时，将文件的 `path`、`modified`、`size` 和模型的 `revision` 放入 JSON 请求体。收到 `FILE_CHANGED` 或 `METADATA_CONFLICT` 时，重新读取详情并请用户确认。成功响应中若有警告，说明文件已移走，请按提示处理，避免重复提交。
 

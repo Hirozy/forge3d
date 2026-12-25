@@ -132,17 +132,21 @@ You can also download or reveal the original photo or video from the viewer. For
 
 ## Manage filament and spools
 
-Open **Filaments** and select **Add spools**. Enter the brand, material, color and quantity. You can add up to 100 matching spools at once. Each starts unopened and gets its own number. Each product appears once, with counts by status. To **Restock**, enter the quantity and optional price. The new spools inherit the specifications and sample image.
+Open **Filaments** and select **Add spools**. Enter the brand, material, color and quantity. You can add up to 100 matching spools at once. Each starts unopened and gets its own number. Each product appears once, with counts by status. To **Restock**, enter the quantity and optional price. The new spools inherit the specifications and gallery.
 
 The optional **Filament code** identifies a product. You can search by code, and **Restock** fills it in for you. Codes preserve leading zeros and letter case. Different codes appear on separate rows even when the brand, material and color match.
 
-Use the pencil next to **Restock** to edit the shared brand, material, color, code and sample image. Editing any of them updates all its spools and keeps the same product directory. To track a different variant, add it as a new product. Forge3D rejects edits that would merge two existing products.
+Use the pencil next to **Restock** to edit the shared brand, material, color, code and gallery. Editing any of them updates all its spools and keeps the same product directory. To track a different variant, add it as a new product. Forge3D rejects edits that would merge two existing products.
 
 Expand a product to see one row per spool. Select **Open spool** or **Mark empty** on the corresponding row. Empty spools appear in gray at the bottom of that product’s list and remain editable. The stock count includes unopened spools and spools in use. Select **Out of stock** to find products with no spools left. If you enter prices, use the same currency throughout the library. The purchase total includes all recorded prices, even for empty spools.
 
 Use the pencil on a spool’s row to edit its price, status or weighing. You can enter the net filament weight in whole grams, excluding the empty spool, and the date you weighed it. Forge3D keeps just the last reading. Clear the weight and save to remove it. Slicing and printing never change stock or estimate the remaining weight.
 
-When adding or editing a product, select **Choose image** to attach a product photo or a picture of a printed sample. Click the thumbnail to enlarge it. Spools with matching brand, material, color and code share one image, including future restocks. Replacing or removing the image affects the whole group. Forge3D copies the original JPEG, PNG or WebP file (up to 16 MiB and 25 megapixels). Removing the association leaves the stored copy on disk.
+Use **All materials** to filter by the full material name. You can combine it with search and **Out of stock**. Select **Details** or a thumbnail to view the brand, material, color, code and stock counts without opening the editor. The gallery shows photos you or your agent attach. If you see **No sample images yet**, add photos through **Edit filament** or ask your agent to attach them. The open details view refreshes automatically. Browse photos using the thumbnails, arrows or left and right arrow keys.
+
+Select **Add images** when adding or editing a product. Matching spools share one gallery, including future restocks. The first image is the cover. New images appear at the end. Removing a photo detaches it from the gallery and keeps the file on disk. Forge3D copies JPEG, PNG or WebP files up to 16 MiB and 25 megapixels each. Each upload accepts up to 16 files totaling at most 64 MiB.
+
+Use the trash icon on a spool row to delete just that spool. To delete an entire product, open **Details** and select **Delete filament**. Review the scope before confirming. Deleting the last spool removes the product from the inventory. Forge3D excludes deleted spools from stock and purchase totals, reserves their IDs and keeps their records and images on disk. Use **Mark empty** to retain a used-up spool in the list.
 
 You can also ask an agent with image and local file access to manage stock. For example, "Add the two spools from this receipt. Use the separate photo of my test print as the sample image." The agent reads the receipt and calls the inventory tools. Only the image you choose for the product needs to be saved with the inventory.
 
@@ -187,7 +191,7 @@ Use forward slashes for paths inside a model, such as `working/Color test.3mf`, 
 
 Back up each model directory, including its `model.yaml`. Forge3D reads the model name and source URL from this file. If the name is missing, it uses the directory name without the numeric prefix. Run `library rebuild` to regenerate the SQLite index.
 
-Back up the entire `Filaments/` folder in the workspace. For both `~/Forge3D` and `~/Forge3D/Models`, this is `~/Forge3D/Filaments/`. Other libraries use `<library root>/Filaments/`. Forge3D creates a UUID v7 directory per product on first use. Its `filament.yaml` holds the product details and a list of spools with individual status, price and last weighing. The optional sample image lives alongside it. Rebuilding the SQLite index leaves this folder intact.
+Back up the entire `Filaments/` folder in the workspace. For both `~/Forge3D` and `~/Forge3D/Models`, this is `~/Forge3D/Filaments/`. Other libraries use `<library root>/Filaments/`. Forge3D creates a UUID v7 directory per product on first use. Its `filament.yaml` holds the product details and a list of spools with individual status, price and last weighing. Sample images live alongside it. Rebuilding the SQLite index leaves this folder intact.
 
 ```text
 Forge3D/
@@ -258,7 +262,8 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 | List or search filament products | `list_filaments` | `GET /filaments` returns the full inventory |
 | Add matching spools | `add_filaments` | `POST /filaments` |
 | Update a spool or its shared product details | `update_filament` | `PATCH /filaments/{id}` |
-| View a sample image | Read the returned `image` relative to `root` | `GET /filaments/{id}/image` |
+| View a sample image | Read a path from `images[]` relative to `root` | `GET /filaments/{id}/image?index=0` |
+| Delete a product or spool | `delete_filament` | `DELETE /filaments/{id}` |
 | Import local projects | — | `POST /models/import` with `multipart/form-data` fields `name`, `files`, and optional `url` |
 | Add an original to a model | — | `POST /models/{n}/originals` with one 3MF file in the `multipart/form-data` field `file` |
 | Upload an attachment | — | `POST /models/{n}/assets` with one `multipart/form-data` field named `file` |
@@ -267,13 +272,15 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 
 Build the index before using HTTP to import projects, upload attachments, edit metadata, fork a project, or delete a working file. For downloads and media requests, set the `path` query parameter to a file path relative to the model directory. For images, also set `kind` to `cover`, `plate`, `picture` (designer photo), or `asset` (image attachment). Use the `plate` parameter for the plate number or the 1-based designer photo number.
 
-Web and MCP inventory responses list each product once in `products[]`. Each entry holds its `product_id`, specifications, optional `image` and a `spools[]` array. In `list_filaments`, `query` matches brand, material, color or code. The optional `status` filter keeps only matching spools and omits products with no matches.
+Web and MCP inventory responses list each product once in `products[]`, with its `product_id`, specifications, ordered `images[]` and individual `spools[]`. The optional `image` field holds the first image for compatibility. Image indices start at zero and default to the cover. In `list_filaments`, `query` searches brand, material, color or code, and `material` matches the full material name ignoring case. The optional `status` filter keeps only matching spools and omits products with no matches.
 
 Use the latest inventory `revision` for writes. For `update_filament` and HTTP PATCH, set `id` to the product's `product_id` string for shared details or the numeric `spools[].id` for one spool's price, status or measurement. The MCP tools work without a web server or index. HTTP writes require an index and the `revision` from `GET /filaments`.
 
 To add spools, send `brand`, `material`, `color`, `quantity` (1–100) and optionally a filament `code` (a string of up to 80 characters, such as `"00123"`) and per-spool `price`. Send only changed fields when editing a spool. Valid `status` values are `unopened`, `in_use` and `empty`. Omitted fields stay unchanged. Send `"measurement":{"grams":245,"date":"2025-03-19"}` to record a weighing. Send `null` for `code`, `measurement` or `price` to clear it. On `METADATA_CONFLICT`, reload the inventory before retrying.
 
-For a sample image, pass `image_path` to `add_filaments` or `update_filament`. Use a regular local file with an absolute path or a path relative to the workspace `root` returned by `list_filaments`. This can differ from the model library root. HTTP accepts uploads only. Send a `multipart/form-data` request with the JSON payload in the `data` text field and a single file in `image`. To detach the shared photo, update the product with `"remove_image":true` and omit the file.
+To append photos, pass `image_paths` to `add_filaments` or `update_filament`. Use regular local files with absolute paths or paths relative to the workspace `root` returned by `list_filaments`. HTTP accepts uploads only. Send `multipart/form-data` with JSON in the `data` field and one `images` field per file. On update, `remove_image_indices` detaches the specified zero-based positions before appending new photos. The singular MCP `image_path` or HTTP `image` replaces just the cover. Send `"remove_image":true` alone with the revision and target to detach the cover.
+
+For `delete_filament`, pass `revision` and `id`. For HTTP DELETE, send `revision` in the JSON body. A numeric spool ID removes one spool. A product ID removes all its spools, including those omitted by a status filter.
 
 For `/trash`, send the file's `path`, `modified`, and `size` together with the model's `revision` as JSON. If the server returns `FILE_CHANGED` or `METADATA_CONFLICT`, fetch the details again and ask the user to confirm the new values. A successful response with warnings means the file has already moved. Check the warnings before taking further action.
 

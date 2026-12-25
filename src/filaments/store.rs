@@ -102,10 +102,11 @@ impl Snapshot {
                 let mut products = Products::new();
                 for (id, bytes) in files {
                     let product: Product = serde_yaml::from_value(serde_yaml::from_slice(bytes)?)?;
-                    if product
-                        .image
-                        .as_deref()
-                        .is_some_and(|name| !sample::valid_path(name))
+                    let mut seen = std::collections::HashSet::new();
+                    if (product.image.is_none() && !product.additional_images.is_empty())
+                        || product
+                            .photos()
+                            .any(|name| !sample::valid_path(name) || !seen.insert(name))
                     {
                         return Err(invalid_metadata());
                     }
@@ -146,19 +147,19 @@ pub fn list(root: &Path) -> Result<Inventory> {
     ))
 }
 
-pub fn image(root: &Path, target: Target) -> Result<(Vec<u8>, &'static str)> {
+pub fn image(root: &Path, target: Target, index: usize) -> Result<(Vec<u8>, &'static str)> {
     let base = workspace(root)?;
     let dir = open_dir(&base, "")?;
     let before = Snapshot::load(&dir, root)?;
     for (key, product) in before.products()? {
         if target.matches(&key, &product)
-            && let Some(name) = product.image
+            && let Some(name) = product.photos().nth(index)
         {
             if matches!(before, Snapshot::Legacy(_)) {
-                return Ok(sample::legacy(root, &name)?.into_parts());
+                return Ok(sample::legacy(root, name)?.into_parts());
             }
             let product = child_dir(&child_dir(&dir, FOLDER)?, &key)?;
-            return sample::read(&product, &name);
+            return sample::read(&product, name);
         }
     }
     Err(AppError::new(
@@ -171,13 +172,26 @@ pub fn image(root: &Path, target: Target) -> Result<(Vec<u8>, &'static str)> {
 fn save(
     dir: &Directory,
     product: &mut Product,
-    image: Option<&sample::Sample>,
+    image: Option<&sample::Upload>,
     replace: bool,
     check: impl Fn() -> Result<()>,
 ) -> Result<Vec<u8>> {
-    if let Some(photo) = image {
+    if let Some(upload) = image {
         check()?;
-        product.image = Some(photo.store(dir)?);
+        let mut names: Vec<_> = product.photos().cloned().collect();
+        for photo in &upload.photos {
+            let name = photo.store(dir)?;
+            if upload.replace_cover {
+                if !names.is_empty() {
+                    names.remove(0);
+                }
+                names.retain(|n| n != &name);
+                names.insert(0, name);
+            } else if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        product.set_photos(names);
     }
     let content = serde_yaml::to_string(product)?;
     check_size(content.len())?;
@@ -212,7 +226,7 @@ fn stage_folder<T>(
 pub(super) fn edit(
     root: &Path,
     revision: &str,
-    image: Option<&sample::Sample>,
+    image: Option<&sample::Upload>,
     change: impl FnOnce(&mut Products) -> Result<String>,
 ) -> Result<Inventory> {
     let base = workspace(root)?;
@@ -245,7 +259,7 @@ pub(super) fn edit(
                         let id = Uuid::now_v7().to_string();
                         let dest = ensure_folder(stage, &id)?;
                         let replacement = image.filter(|_| key == changed);
-                        if replacement.is_none()
+                        if !replacement.is_some_and(|upload| upload.replace_cover)
                             && let Some(old) = &product.image
                         {
                             product.image = Some(sample::legacy(root, old)?.store(&dest)?);

@@ -48,10 +48,11 @@ Never edit, move, overwrite or delete an original. Keep existing versions intact
 ### Manage filament
 
 - Use `list_filaments` first. Each entry in `products[]` has one set of
-  specifications, an optional sample image and a nested `spools[]` list.
+  specifications, an ordered `images[]` gallery and a nested `spools[]` list.
   Present one row per product with spool counts unless the user asks for
   individual spools. Match brand, material, color and product `code`
-  (keep leading zeros and case). Search with `query`. A `status` filter
+  (keep leading zeros and case). Search with `query` or use `material`
+  for an exact case-insensitive material name. A `status` filter
   includes only matching spools. Ask if the intended product or spool is
   ambiguous.
 - For a purchase, read the user's receipt or label and use `add_filaments`
@@ -67,13 +68,19 @@ Never edit, move, overwrite or delete an original. Keep existing versions intact
   Record only measured net filament weight as `measurement` with whole `grams` and
   `date` (YYYY-MM-DD). Never estimate consumption from a project or print.
   Omit fields to keep them. Use null to clear code, price or measurement.
-- Attach only an intended product sample using `image_path` on add or
-  update. Use a local JPEG, PNG or WebP (up to 16 MiB and 25 megapixels),
-  absolute or relative to the workspace `root` from `list_filaments`. This
-  can differ from the model library root. Do not attach an order screenshot
-  as a sample unless explicitly requested.
-  Use `remove_image: true` to detach it. To inspect a sample, read the
-  returned `image` path relative to the `root` from `list_filaments`.
+- Use `image_paths` on add or update to append intended product samples.
+  Use local JPEG, PNG or WebP files up to 16 MiB and 25 megapixels each,
+  at most 16 files and 64 MiB per request. Supply absolute paths or paths
+  relative to the workspace `root` from `list_filaments`. Read `images[]`
+  relative to the same root. Do not attach order screenshots as samples
+  unless explicitly requested. The first photo is the cover. Use the
+  singular `image_path` only to replace it. To detach specific photos, pass
+  their zero-based positions in `remove_image_indices` to `update_filament`.
+- Use `delete_filament` only for explicit deletion requests. Check the
+  unfiltered spool list and pass the current `revision` with either a numeric
+  spool `id` or the product's `product_id` as `id` for all its spools.
+  Deleting the last spool removes the product from inventory. Records and
+  photos remain on disk. For a used-up spool, set `status` to `empty`.
 - Use the latest returned inventory revision for each write. If the result
   is uncertain or the revision conflicts, list again and reconcile before
   retrying. Use MCP for all writes to `Filaments/<product_id>/`, including

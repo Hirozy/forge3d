@@ -45,7 +45,7 @@ struct Web;
 const UPLOAD_LIMIT: usize = 1 << 30;
 const JSON_LIMIT: usize = 1 << 20;
 // Allow multipart framing in addition to the individual field limits.
-const FILAMENT_LIMIT: usize = filaments::sample::LIMIT + JSON_LIMIT + (64 << 10);
+const FILAMENT_LIMIT: usize = filaments::sample::BATCH_LIMIT + JSON_LIMIT + (64 << 10);
 
 struct Api {
     root: PathBuf,
@@ -197,7 +197,9 @@ fn router(api: Shared) -> Router {
         )
         .route(
             "/api/v1/filaments/{id}",
-            patch(update_filament).layer(DefaultBodyLimit::max(FILAMENT_LIMIT)),
+            patch(update_filament)
+                .delete(delete_filament)
+                .layer(DefaultBodyLimit::max(FILAMENT_LIMIT)),
         )
         .route("/api/v1/filaments/{id}/image", get(filament_image))
         .route("/api/v1/models", get(models))
@@ -450,22 +452,45 @@ fn filament_target(id: &str) -> Result<filaments::Target> {
         .map_err(|_| AppError::new("INVALID_ARGUMENT", "Invalid spool ID.", "料卷编号无效"))
 }
 
+#[derive(Default, Deserialize)]
+struct SampleQuery {
+    #[serde(default)]
+    index: usize,
+}
+
 async fn filament_image(
     State(api): State<Shared>,
     Path(id): Path<String>,
+    Query(query): Query<SampleQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
     let id = filament_target(&id)?;
     blocking(move || {
-        let (bytes, mime) = filaments::image(&api.root, id)?;
+        let (bytes, mime) = filaments::image(&api.root, id, query.index)?;
         Ok(cached(&headers, mime, bytes))
     })
     .await
 }
 
 // Keep web uploads separate from MCP's local image paths. Read the whole
-// form before any write so a truncated or duplicate part cannot add stock.
-async fn filament_request<T: DeserializeOwned>(request: Request) -> Result<(T, Option<Vec<u8>>)> {
+// form before any write so a truncated part cannot add stock.
+#[derive(Default)]
+struct SampleFiles {
+    files: Vec<Vec<u8>>,
+    replace_cover: bool,
+}
+
+impl SampleFiles {
+    fn decode(self) -> Result<Option<filaments::sample::Upload>> {
+        filaments::sample::batch(
+            self.files,
+            self.replace_cover,
+            filaments::sample::from_bytes,
+        )
+    }
+}
+
+async fn filament_request<T: DeserializeOwned>(request: Request) -> Result<(T, SampleFiles)> {
     let multipart = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -473,20 +498,20 @@ async fn filament_request<T: DeserializeOwned>(request: Request) -> Result<(T, O
         .and_then(|h| h.split(';').next())
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("multipart/form-data"));
     if !multipart {
-        return Ok((parse(request).await?, None));
+        return Ok((parse(request).await?, SampleFiles::default()));
     }
     let invalid = || {
         AppError::new(
             "INVALID_REQUEST",
-            "Send one JSON data field and one complete image file in the image field.",
-            "请在 data 字段提交一份 JSON，在 image 字段上传一张完整的示例图。",
+            "Send one JSON data field and either images to append or a single image to replace the cover.",
+            "请在 data 字段提交一份 JSON，使用 images 追加图片或使用 image 更换封面。",
         )
     };
     let large = || {
         AppError::new(
             "FILE_TOO_LARGE",
-            "Limit the sample image to 16 MiB and the JSON data to 1 MiB.",
-            "耗材示例图最大为 16 MiB，JSON 数据最大为 1 MiB。",
+            "Send up to 16 images of 16 MiB each, 64 MiB total, and up to 1 MiB of JSON.",
+            "每次最多上传 16 张图片，单张不超过 16 MiB，合计不超过 64 MiB，JSON 数据最大为 1 MiB。",
         )
     };
     if exceeds_limit(&request, FILAMENT_LIMIT) {
@@ -502,14 +527,21 @@ async fn filament_request<T: DeserializeOwned>(request: Request) -> Result<(T, O
     let mut form = Multipart::from_request(request, &())
         .await
         .map_err(|_| invalid())?;
-    let (mut data, mut image) = (None, None);
+    let mut data = None;
+    let mut images = SampleFiles::default();
     while let Some(mut part) = form.next_field().await.map_err(read_error)? {
-        let (target, limit) = match (part.name(), part.file_name()) {
-            (Some("data"), None) if data.is_none() => (&mut data, JSON_LIMIT),
-            (Some("image"), Some(name))
-                if image.is_none() && crate::platform::fs::valid_component(name) =>
+        let limit = match (part.name(), part.file_name()) {
+            (Some("data"), None) if data.is_none() => JSON_LIMIT,
+            (Some(field @ ("image" | "images")), Some(name))
+                if !images.replace_cover
+                    && (field == "images" || images.files.is_empty())
+                    && crate::platform::fs::valid_component(name) =>
             {
-                (&mut image, filaments::sample::LIMIT)
+                if images.files.len() == filaments::sample::MAX_FILES {
+                    return Err(large());
+                }
+                images.replace_cover = field == "image";
+                filaments::sample::LIMIT
             }
             _ => return Err(invalid()),
         };
@@ -520,13 +552,19 @@ async fn filament_request<T: DeserializeOwned>(request: Request) -> Result<(T, O
             }
             bytes.extend_from_slice(&chunk);
         }
-        *target = Some(bytes);
+        if part.name() == Some("data") {
+            data = Some(bytes);
+        } else {
+            images.files.push(bytes);
+        }
     }
     let data = data.ok_or_else(invalid)?;
-    let image = image.ok_or_else(invalid)?;
+    if images.files.is_empty() {
+        return Err(invalid());
+    }
     Ok((
         serde_json::from_slice(&data).map_err(|_| invalid_request())?,
-        Some(image),
+        images,
     ))
 }
 
@@ -537,7 +575,7 @@ async fn add_filaments(
     api.writable()?;
     let (args, image) = filament_request(request).await?;
     blocking(move || {
-        let sample = image.map(filaments::sample::from_bytes).transpose()?;
+        let sample = image.decode()?;
         api.writable()?;
         filaments::add(&api.root, args, sample)
     })
@@ -554,9 +592,31 @@ async fn update_filament(
     let id = filament_target(&id)?;
     let (args, image) = filament_request(request).await?;
     blocking(move || {
-        let sample = image.map(filaments::sample::from_bytes).transpose()?;
+        let sample = image.decode()?;
         api.writable()?;
         filaments::update(&api.root, id, args, sample)
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteFilament {
+    revision: String,
+}
+
+async fn delete_filament(
+    State(api): State<Shared>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<filaments::Inventory>> {
+    api.writable()?;
+    let id = filament_target(&id)?;
+    let args: DeleteFilament = parse(request).await?;
+    blocking(move || {
+        api.writable()?;
+        filaments::delete(&api.root, id, &args.revision)
     })
     .await
     .map(Json)
@@ -1321,7 +1381,11 @@ pub(crate) mod tests {
             "revision": initial["revision"], "brand": "Demo", "material": "PLA",
             "color": "黑色", "code": "0024", "quantity": 2, "price": 42.5
         });
-        for (method, url) in [("POST", route), ("PATCH", "/filaments/1")] {
+        for (method, url) in [
+            ("POST", route),
+            ("PATCH", "/filaments/1"),
+            ("DELETE", "/filaments/1"),
+        ] {
             assert_eq!(request(&app, method, url, "", &[]).await.0, 403);
             let (status, _, body) = request(&app, method, url, "", WRITE).await;
             assert_eq!(status, 409);
@@ -1368,6 +1432,24 @@ pub(crate) mod tests {
             "METADATA_CONFLICT"
         );
         assert_eq!(get().await, saved);
+        let delete = |revision: &Value| {
+            request(
+                &app,
+                "DELETE",
+                &url,
+                json!({"revision":revision}).to_string(),
+                WRITE,
+            )
+        };
+        assert_eq!(delete(&added["revision"]).await.0, 409);
+        assert_eq!(get().await, saved);
+        assert_eq!(delete(&saved["revision"]).await.0, 200);
+        let remaining = get().await;
+        assert_eq!(
+            remaining["products"][0]["spools"],
+            json!([saved["products"][0]["spools"][1]])
+        );
+        assert_eq!(delete(&remaining["revision"]).await.0, 404);
     }
 
     #[tokio::test]

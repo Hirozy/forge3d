@@ -31,9 +31,16 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Products> {
     }
     // Retain inventory-wide custom data once, on the first product. Avoid
     // shadowing any fields that now belong to the product itself.
-    if ["brand", "material", "color", "code", "image"]
-        .iter()
-        .any(|key| doc.extra.contains_key(*key))
+    if [
+        "brand",
+        "material",
+        "color",
+        "code",
+        "image",
+        "additional_images",
+    ]
+    .iter()
+    .any(|key| doc.extra.contains_key(*key))
     {
         let original = std::mem::take(&mut doc.extra);
         doc.extra.insert("legacy_metadata".into(), original.into());
@@ -47,6 +54,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Products> {
         let product = products.entry(key.clone()).or_insert_with(|| Product {
             label: row.label,
             image: None,
+            additional_images: Vec::new(),
             spools: Vec::new(),
             extra: std::mem::take(&mut doc.extra),
         });
@@ -96,7 +104,7 @@ spools:
         fs::write(&file, &old).unwrap();
         let before = to_value(list(root).unwrap()).unwrap();
         assert_eq!(to_value(list(root).unwrap()).unwrap(), before);
-        assert_eq!(image(root, Target::Spool(2)).unwrap().0, bytes);
+        assert_eq!(image(root, Target::Spool(2), 0).unwrap().0, bytes);
         assert!(!root.join("Filaments").exists());
         let edit = from_value(json!({"revision":before["revision"],"status":"empty"})).unwrap();
         let saved = to_value(update(root, Target::Spool(1), edit, None).unwrap()).unwrap();
@@ -115,7 +123,7 @@ spools:
         assert_eq!(doc["spools"][0]["lot"], "0008");
         assert!(doc["spools"][0].get("brand").is_none());
         assert_eq!(to_value(list(root).unwrap()).unwrap(), saved);
-        assert_eq!(image(root, Target::Spool(1)).unwrap().0, bytes);
+        assert_eq!(image(root, Target::Spool(1), 0).unwrap().0, bytes);
         assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
         assert_eq!(fs::read_to_string(file).unwrap(), old);
     }

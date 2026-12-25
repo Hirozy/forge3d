@@ -60,9 +60,12 @@ pub struct Update {
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<Measurement>")]
     measurement: Option<Option<Measurement>>,
-    /// Remove the sample image for every spool of the matching product.
+    /// Remove the current cover. The next photo becomes the cover.
     #[serde(default)]
     remove_image: bool,
+    /// Zero-based positions in the current images array to detach before appending photos.
+    #[serde(default)]
+    remove_image_indices: Vec<usize>,
 }
 
 // Keep omitted fields intact on a status change. JSON null explicitly clears a value.
@@ -103,6 +106,9 @@ struct Label {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Spool {
     id: u32,
+    // Tombstones reserve the ID and keep the original record recoverable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deleted: bool,
     status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     price: Option<f64>,
@@ -118,9 +124,27 @@ struct Product {
     label: Label,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additional_images: Vec<String>,
     spools: Vec<Spool>,
     #[serde(flatten)]
     extra: Mapping,
+}
+
+impl Product {
+    fn active(&self) -> bool {
+        self.spools.iter().any(|s| !s.deleted)
+    }
+
+    fn photos(&self) -> impl Iterator<Item = &String> {
+        self.image.iter().chain(&self.additional_images)
+    }
+
+    fn set_photos(&mut self, photos: Vec<String>) {
+        let mut photos = photos.into_iter();
+        self.image = photos.next();
+        self.additional_images = photos.collect();
+    }
 }
 
 type Products = BTreeMap<String, Product>;
@@ -134,6 +158,7 @@ struct InventoryProduct {
     label: Label,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
+    images: Vec<String>,
     spools: Vec<Spool>,
 }
 
@@ -147,14 +172,21 @@ pub struct Inventory {
 impl Inventory {
     fn new(root: PathBuf, revision: String, products: Products, legacy_prefix: &str) -> Self {
         let mut rows = Vec::with_capacity(products.len());
-        for (product_id, product) in products {
-            let image = product.image.map(|name| {
-                if product_id.starts_with("legacy-") {
-                    format!("{legacy_prefix}{name}")
-                } else {
-                    format!("{FOLDER}/{product_id}/{name}")
-                }
-            });
+        for (product_id, mut product) in products {
+            product.spools.retain(|s| !s.deleted);
+            if product.spools.is_empty() {
+                continue;
+            }
+            let images: Vec<_> = product
+                .photos()
+                .map(|name| {
+                    if product_id.starts_with("legacy-") {
+                        format!("{legacy_prefix}{name}")
+                    } else {
+                        format!("{FOLDER}/{product_id}/{name}")
+                    }
+                })
+                .collect();
             let mut spools = product.spools;
             for spool in &mut spools {
                 // User-defined YAML keys belong on disk only.
@@ -167,7 +199,8 @@ impl Inventory {
             rows.push(InventoryProduct {
                 product_id,
                 label: product.label,
-                image,
+                image: images.first().cloned(),
+                images,
                 spools,
             });
         }
@@ -179,14 +212,20 @@ impl Inventory {
         }
     }
 
-    pub fn filter(mut self, query: &str, status: Option<Status>) -> Self {
+    pub fn filter(mut self, query: &str, material: Option<&str>, status: Option<Status>) -> Self {
         let term = query.trim().to_lowercase();
+        let material = material
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
         self.products.retain_mut(|product| {
             if let Some(state) = status {
                 product.spools.retain(|s| s.status == state);
             }
             let s = &product.label;
             !product.spools.is_empty()
+                && material
+                    .as_ref()
+                    .is_none_or(|m| s.material.to_lowercase() == *m)
                 && (term.is_empty()
                     || format!(
                         "{} {} {} {}",
@@ -213,9 +252,23 @@ impl Target {
     // Match only known inventory entries. A supplied ID is never a path.
     fn matches(&self, key: &str, product: &Product) -> bool {
         match self {
-            Self::Product(id) => key == id,
-            Self::Spool(id) => product.spools.iter().any(|s| s.id == *id),
+            Self::Product(id) => key == id && product.active(),
+            Self::Spool(id) => product.spools.iter().any(|s| s.id == *id && !s.deleted),
         }
+    }
+
+    fn find<'a>(&self, products: &'a mut Products) -> Result<(String, &'a mut Product)> {
+        products
+            .iter_mut()
+            .find(|(key, p)| self.matches(key, p))
+            .map(|(key, p)| (key.clone(), p))
+            .ok_or_else(|| {
+                AppError::new(
+                    "NOT_FOUND",
+                    "The filament product or spool was not found.",
+                    "找不到指定的耗材或料卷。",
+                )
+            })
     }
 }
 
@@ -303,7 +356,7 @@ fn validate(products: &Products) -> Result<()> {
     let mut labels = HashSet::new();
     for product in products.values() {
         if product.label.validate().is_err()
-            || !labels.insert(product.label.key())
+            || (product.active() && !labels.insert(product.label.key()))
             || product.spools.is_empty()
             || product
                 .spools
@@ -322,7 +375,7 @@ pub fn workspace(root: &Path) -> Result<PathBuf> {
 
 pub use store::{image, list};
 
-pub fn add(root: &Path, req: Add, image: Option<sample::Sample>) -> Result<Inventory> {
+pub fn add(root: &Path, req: Add, image: Option<sample::Upload>) -> Result<Inventory> {
     if !(1..=100).contains(&req.quantity) {
         return Err(AppError::new(
             "INVALID_ARGUMENT",
@@ -346,6 +399,7 @@ pub fn add(root: &Path, req: Add, image: Option<sample::Sample>) -> Result<Inven
                 .max()
                 .unwrap_or_default(),
             status: Status::Unopened,
+            deleted: false,
             price: req.price,
             measurement: None,
             extra: Mapping::new(),
@@ -354,12 +408,13 @@ pub fn add(root: &Path, req: Add, image: Option<sample::Sample>) -> Result<Inven
         let key = label.key();
         let id = products
             .iter()
-            .find(|(_, p)| p.label.key() == key)
+            .find(|(_, p)| p.active() && p.label.key() == key)
             .map(|(id, _)| id.clone())
             .unwrap_or_else(|| Uuid::now_v7().to_string());
         let product = products.entry(id.clone()).or_insert_with(|| Product {
             label,
             image: None,
+            additional_images: Vec::new(),
             spools: Vec::new(),
             extra: Mapping::new(),
         });
@@ -381,13 +436,16 @@ pub fn update(
     root: &Path,
     target: Target,
     req: Update,
-    image: Option<sample::Sample>,
+    image: Option<sample::Upload>,
 ) -> Result<Inventory> {
-    if image.is_some() && req.remove_image {
+    if (req.remove_image && (image.is_some() || !req.remove_image_indices.is_empty()))
+        || (image.as_ref().is_some_and(|batch| batch.replace_cover)
+            && !req.remove_image_indices.is_empty())
+    {
         return Err(AppError::new(
             "INVALID_ARGUMENT",
-            "Choose either a new sample image or remove_image.",
-            "请只选择更换或移除示例图中的一项。",
+            "Remove images separately from replacing the cover. Only remove_image_indices can be combined with appending photos.",
+            "请分开执行移除图片和更换封面。追加图片时可用 remove_image_indices 同时移除旧图。",
         ));
     }
     if matches!(target, Target::Product(_))
@@ -400,17 +458,27 @@ pub fn update(
         ));
     }
     store::edit(root, &req.revision, image.as_ref(), |products| {
-        let (product_id, product) = products
-            .iter_mut()
-            .find(|(key, product)| target.matches(key, product))
-            .ok_or_else(|| {
-                AppError::new(
-                    "NOT_FOUND",
-                    "The filament product or spool was not found.",
-                    "找不到指定的耗材或料卷。",
-                )
-            })?;
-        let product_id = product_id.clone();
+        let (product_id, product) = target.find(products)?;
+        let mut remove: HashSet<usize> = req.remove_image_indices.into_iter().collect();
+        if req.remove_image && product.image.is_some() {
+            remove.insert(0);
+        }
+        if !remove.is_empty() {
+            let mut names: Vec<_> = product.photos().cloned().collect();
+            if remove.iter().any(|&i| i >= names.len()) {
+                return Err(AppError::new(
+                    "INVALID_ARGUMENT",
+                    "Choose images from the current product gallery.",
+                    "请选择当前耗材图库中的图片。",
+                ));
+            }
+            names = names
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, name)| (!remove.contains(&i)).then_some(name))
+                .collect();
+            product.set_photos(names);
+        }
         if let Target::Spool(id) = target {
             let spool = product
                 .spools
@@ -454,14 +522,11 @@ pub fn update(
         if let Some(value) = req.color {
             label.color = value.trim().into();
         }
-        if req.remove_image {
-            product.image = None;
-        }
         label.validate()?;
         let key = label.key();
         if products
             .iter()
-            .any(|(other, p)| other != &product_id && p.label.key() == key)
+            .any(|(other, p)| other != &product_id && p.active() && p.label.key() == key)
         {
             return Err(AppError::new(
                 "TARGET_EXISTS",
@@ -470,5 +535,19 @@ pub fn update(
             ));
         }
         Ok(product_id)
+    })
+}
+
+pub fn delete(root: &Path, target: Target, revision: &str) -> Result<Inventory> {
+    store::edit(root, revision, None, |products| {
+        let (id, product) = target.find(products)?;
+        for spool in &mut product.spools {
+            if matches!(target, Target::Product(_))
+                || matches!(target, Target::Spool(n) if spool.id == n)
+            {
+                spool.deleted = true;
+            }
+        }
+        Ok(id)
     })
 }

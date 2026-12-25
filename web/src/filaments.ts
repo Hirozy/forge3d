@@ -17,6 +17,7 @@ export interface Product {
   color: string
   code?: string
   image?: string
+  images: string[]
   spools: Spool[]
 }
 interface Inventory {
@@ -28,12 +29,14 @@ export const loadError = ref('')
 const path = '/filaments'
 let serial = 0
 
-export function sampleUrl(product?: Product) {
-  return product?.image
+export function sampleUrl(product: Product, index = 0) {
+  return product.images[index]
     ? '/api/v1/filaments/' +
         encodeURIComponent(product.product_id) +
-        '/image?v=' +
-        encodeURIComponent(product.image)
+        '/image?index=' +
+        index +
+        '&v=' +
+        encodeURIComponent(product.images[index])
     : ''
 }
 
@@ -56,10 +59,13 @@ type Draft =
   | { mode: 'add' }
   | { mode: 'restock' | 'product'; product: Product }
   | { mode: 'spool'; spool: Spool }
+  | { mode: 'delete'; product: Product; spool?: Spool }
 export const spoolDraft = shallowRef<Draft & { revision: string }>()
 export const stockTitle = computed(() => {
   const draft = spoolDraft.value
   switch (draft?.mode) {
+    case 'delete':
+      return draft.spool ? t('deleteSpool', { id: draft.spool.id }) : t('deleteFilament')
     case 'spool':
       return t('editSpool', { id: draft.spool.id })
     case 'product':
@@ -80,19 +86,35 @@ export function stockForm(draft: Draft) {
   })
 }
 
-export async function saveInventory(revision: string, values: object, id?: number | string, image?: File) {
+export function sampleError(files: File[]) {
+  if (
+    files.some((file) => file.size === 0 || file.size > 16 << 20 || !/\.(jpe?g|png|webp)$/i.test(file.name))
+  ) {
+    return t('sampleFormats')
+  }
+  if (files.length > 16 || files.reduce((size, f) => size + f.size, 0) > 64 << 20) {
+    return t('sampleBatchLimit')
+  }
+  return ''
+}
+
+export function saveInventory(revision: string, values: object, id?: number | string, images: File[] = []) {
+  const data = { revision, ...values }
+  const method = id ? 'PATCH' : 'POST'
+  if (!images.length) return writeInventory(method, data, id)
+  const form = new FormData()
+  form.append('data', JSON.stringify(data))
+  for (const image of images) form.append('images', image)
+  return writeInventory(method, form, id)
+}
+
+export function deleteInventory(revision: string, id: number | string) {
+  return writeInventory('DELETE', { revision }, id)
+}
+
+async function writeInventory(method: string, data: object, id?: number | string) {
   try {
-    const data = { revision, ...values }
-    const form = new FormData()
-    if (image) {
-      form.append('data', JSON.stringify(data))
-      form.append('image', image)
-    }
-    const result = await api<Inventory>(
-      id ? path + '/' + encodeURIComponent(id) : path,
-      image ? form : data,
-      id ? 'PATCH' : 'POST',
-    )
+    const result = await api<Inventory>(id ? path + '/' + encodeURIComponent(id) : path, data, method)
     // Ignore polls started before the write completed.
     serial++
     inventory.value = result

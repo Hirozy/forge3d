@@ -11,12 +11,61 @@ use std::io::{self, Cursor, Read};
 use std::path::Path;
 
 pub const LIMIT: usize = 16 << 20;
+pub const BATCH_LIMIT: usize = 64 << 20;
+pub const MAX_FILES: usize = 16;
 const LEGACY_PREFIX: &str = "filament-images/";
 
 #[derive(Debug)]
 pub struct Sample {
     bytes: Vec<u8>,
     format: ImageFormat,
+}
+
+pub struct Upload {
+    pub replace_cover: bool,
+    pub photos: Vec<Sample>,
+}
+
+// Decode and check the whole request before acquiring a write lock.
+pub fn batch<T>(
+    files: Vec<T>,
+    replace_cover: bool,
+    load: impl Fn(T) -> Result<Sample>,
+) -> Result<Option<Upload>> {
+    if files.is_empty() {
+        return Ok(None);
+    }
+    if replace_cover && files.len() != 1 {
+        return Err(AppError::new(
+            "INVALID_ARGUMENT",
+            "Use either image_path or image_paths.",
+            "请只使用 image_path 或 image_paths 中的一项。",
+        ));
+    }
+    let too_large = || {
+        AppError::new(
+            "FILE_TOO_LARGE",
+            "Send up to 16 images and 64 MiB per upload.",
+            "每次最多上传 16 张图片，合计不超过 64 MiB。",
+        )
+    };
+    if files.len() > MAX_FILES {
+        return Err(too_large());
+    }
+    let mut photos = Vec::new();
+    let mut total = 0;
+    for file in files {
+        let photo = load(file)?;
+        total += photo.bytes.len();
+        if total > BATCH_LIMIT {
+            return Err(too_large());
+        }
+        photos.push(photo);
+    }
+    Ok(Some(Upload {
+        replace_cover,
+        photos,
+    }))
 }
 
 fn invalid_path() -> AppError {

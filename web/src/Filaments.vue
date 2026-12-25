@@ -1,9 +1,19 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronRight, CircleAlert, PencilLine, Plus, Search, Spool as SpoolIcon, X } from 'lucide-vue-next'
+import {
+  ChevronRight,
+  CircleAlert,
+  Info,
+  Trash2,
+  PencilLine,
+  Plus,
+  Search,
+  Spool as SpoolIcon,
+  X,
+} from 'lucide-vue-next'
 import { locale, t } from './i18n'
 import { busy, library } from './library'
-import Preview from './Preview.vue'
+import FilamentDetails from './FilamentDetails.vue'
 import {
   advance,
   stockForm,
@@ -20,19 +30,19 @@ import {
 watch(library, loadInventory, { immediate: true })
 const search = ref('')
 const soldOut = ref(false)
-const viewer = ref<HTMLDialogElement>()
+const material = ref('')
 const viewedId = ref<string>()
 const products = computed(() => inventory.value?.products ?? [])
 const spools = computed(() => products.value.flatMap((p) => p.spools))
 const viewed = computed(() => products.value.find((p) => p.product_id === viewedId.value))
-watch(
-  () => viewed.value?.image,
-  (image) => {
-    if (image) viewer.value?.showModal()
-    else viewer.value?.close()
-  },
-  { flush: 'post' },
-)
+const materials = computed(() => {
+  const options = new Map<string, string>()
+  for (const { material: name } of products.value) options.set(name.toLowerCase(), name)
+  return [...options].sort((a, b) => a[1].localeCompare(b[1], locale.value))
+})
+watch(materials, (options) => {
+  if (inventory.value && !options.some(([key]) => key === material.value)) material.value = ''
+})
 const broken = ref(new Set<string>())
 const inStock = computed(() => spools.value.filter((s) => s.status !== 'empty').length)
 const priceFormat = computed(
@@ -70,8 +80,9 @@ function swatch(label: string) {
 const groups = computed(() => {
   const term = search.value.toLowerCase().trim()
   return products.value.flatMap((product) => {
-    const { brand, material, color, code, spools } = product
-    if (!`${brand} ${material} ${color} ${code ?? ''}`.toLowerCase().includes(term)) return []
+    if (material.value && product.material.toLowerCase() !== material.value) return []
+    const { brand, color, code, spools } = product
+    if (!`${brand} ${product.material} ${color} ${code ?? ''}`.toLowerCase().includes(term)) return []
     const counts: Record<Status, number> = { unopened: 0, in_use: 0, empty: 0 }
     for (const spool of spools) counts[spool.status]++
     if (soldOut.value && counts.empty !== spools.length) return []
@@ -89,6 +100,7 @@ function toggle(product: Product) {
 function clearFilters() {
   search.value = ''
   soldOut.value = false
+  material.value = ''
 }
 </script>
 
@@ -127,6 +139,10 @@ function clearFilters() {
             <X :size="16" />
           </button>
         </div>
+        <select v-model="material" class="material-filter" :aria-label="t('filterMaterial')">
+          <option value="">{{ t('allMaterials') }}</option>
+          <option v-for="[key, label] in materials" :key :value="key">{{ label }}</option>
+        </select>
         <button
           class="outline"
           :class="{ accent: soldOut }"
@@ -200,6 +216,14 @@ function clearFilters() {
               </span>
             </div>
             <div class="row product-actions">
+              <button
+                class="plain view-details"
+                :aria-label="t('filamentDetails')"
+                :title="t('filamentDetails')"
+                @click="viewedId = product.product_id"
+              >
+                <Info :size="16" /><span>{{ t('showDetails') }}</span>
+              </button>
               <button class="plain restock" :disabled="busy" @click="stockForm({ mode: 'restock', product })">
                 <Plus :size="16" />{{ t('restock') }}
               </button>
@@ -250,6 +274,15 @@ function clearFilters() {
                 >
                   <PencilLine />
                 </button>
+                <button
+                  class="icon delete-spool"
+                  :aria-label="t('deleteSpool', { id: spool.id })"
+                  :title="t('deleteSpool', { id: spool.id })"
+                  :disabled="busy"
+                  @click="stockForm({ mode: 'delete', product, spool })"
+                >
+                  <Trash2 />
+                </button>
               </div>
             </div>
           </div>
@@ -261,31 +294,24 @@ function clearFilters() {
         <button class="outline" @click="clearFilters">{{ t('clearAll') }}</button>
       </div>
     </template>
-    <dialog
-      ref="viewer"
-      class="wide"
-      aria-labelledby="sample-title"
-      @close="viewedId = undefined"
-      @click.self="viewer?.close()"
-    >
-      <div class="dialog-inner" v-if="viewed">
-        <div class="dialog-title">
-          <h2 id="sample-title">{{ t('sampleImage') }} · {{ viewed.material }} · {{ viewed.color }}</h2>
-          <button type="button" class="icon push" :aria-label="t('close')" @click="viewer?.close()">
-            <X />
-          </button>
-        </div>
-        <div class="stage">
-          <Preview :src="sampleUrl(viewed)" :alt="t('sampleImage')" />
-        </div>
-      </div>
-    </dialog>
+    <FilamentDetails v-if="viewed" :product="viewed" @close="viewedId = undefined" />
   </section>
 </template>
 
 <style scoped>
 .inventory {
   font-variant-numeric: tabular-nums;
+}
+.material-filter {
+  width: min(210px, 28vw);
+  text-overflow: ellipsis;
+}
+.delete-spool:hover {
+  color: #b6342b;
+  background: #fff3f1;
+}
+.controls {
+  gap: 4px;
 }
 .stock-grid {
   position: relative;
@@ -295,7 +321,7 @@ function clearFilters() {
   text-align: center;
   gap: 0;
   padding: 14px 0 14px 20px;
-  width: calc(100% - 144px);
+  width: calc(100% - 214px);
 }
 .headings span:first-child {
   text-align: left;
@@ -366,6 +392,7 @@ article,
   margin-right: 12px;
   gap: 4px;
 }
+.view-details,
 .restock {
   font-size: 13px;
   padding: 0 8px;
@@ -432,6 +459,20 @@ article:last-child .details {
   padding: 0 12px;
 }
 @media (max-width: 680px) {
+  .material-filter {
+    flex: 1;
+  }
+  .view-details span,
+  .restock svg {
+    display: none;
+  }
+  .sample img {
+    width: 36px;
+    height: 36px;
+  }
+  .view-details {
+    width: 32px;
+  }
   .summary span {
     display: block;
     overflow-wrap: anywhere;
@@ -463,7 +504,7 @@ article:last-child .details {
   }
   .product {
     grid-column: 1/-1;
-    padding-right: 117px;
+    padding-right: 130px;
     gap: 6px;
   }
   .stock-count {
@@ -485,6 +526,10 @@ article:last-child .details {
   .spool .row {
     gap: 6px;
     flex-wrap: wrap;
+  }
+  .spool .controls {
+    gap: 1px;
+    flex-wrap: nowrap;
   }
   .readings {
     grid-row: 2;

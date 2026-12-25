@@ -37,6 +37,8 @@ struct ListFilamentsArgs {
     /// Optional case-insensitive search across brand, material, color and product code.
     #[serde(default)]
     query: String,
+    /// Match the entire material name, ignoring case.
+    material: Option<String>,
     /// Omit to include all statuses, including empty spools.
     status: Option<filaments::Status>,
 }
@@ -45,8 +47,10 @@ struct ListFilamentsArgs {
 #[serde(deny_unknown_fields)]
 struct AddFilamentsArgs {
     /// Optional local sample photo, absolute or relative to the root from list_filaments.
-    /// Replaces the matching product's photo. Omit to reuse it.
+    /// Replaces just the matching product's cover. Omit to reuse it.
     image_path: Option<PathBuf>,
+    /// Append local gallery photos in order. Do not combine with image_path.
+    image_paths: Option<Vec<PathBuf>>,
     #[serde(flatten)]
     fields: filaments::Add,
 }
@@ -57,19 +61,32 @@ struct UpdateFilamentArgs {
     /// Use the product_id string for shared details or a numeric spools[].id for one spool.
     id: filaments::Target,
     /// Local sample photo, absolute or relative to the root from list_filaments.
-    /// Sets the photo for every spool of the matching product.
+    /// Replaces the cover for every spool of the matching product.
     image_path: Option<PathBuf>,
+    /// Append local gallery photos in order. Do not combine with image_path.
+    image_paths: Option<Vec<PathBuf>>,
     #[serde(flatten)]
     fields: filaments::Update,
 }
 
-fn sample_photo(
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeleteFilamentArgs {
+    /// Product ID string to delete the whole product or numeric spool ID to delete one spool.
+    id: filaments::Target,
+    /// Current inventory revision from list_filaments.
+    revision: String,
+}
+
+fn sample_photos(
     root: &Path,
     path: Option<PathBuf>,
-) -> crate::Result<Option<filaments::sample::Sample>> {
-    path.as_deref()
-        .map(|p| filaments::sample::from_local(&filaments::workspace(root)?, p))
-        .transpose()
+    paths: Option<Vec<PathBuf>>,
+) -> crate::Result<Option<filaments::sample::Upload>> {
+    let base = filaments::workspace(root)?;
+    let replace = path.is_some();
+    let files = path.into_iter().chain(paths.unwrap_or_default()).collect();
+    filaments::sample::batch(files, replace, |p| filaments::sample::from_local(&base, &p))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -184,33 +201,43 @@ impl Tools {
 #[tool_router]
 impl Tools {
     #[tool(
-        description = "List products once each with shared specifications, sample image paths relative to root, nested spools and the inventory revision. Query matches products. Status filters their spools."
+        description = "List products, nested spools and the inventory revision. Each product's images array contains ordered paths relative to root. The first is the cover. Filter by query, exact material or spool status."
     )]
     async fn list_filaments(&self, Parameters(a): Parameters<ListFilamentsArgs>) -> ToolResult {
-        self.call(move |root| Ok(filaments::list(root)?.filter(&a.query, a.status)))
-            .await
+        self.call(move |root| {
+            Ok(filaments::list(root)?.filter(&a.query, a.material.as_deref(), a.status))
+        })
+        .await
     }
 
     #[tool(
-        description = "Add one batch of 1 to 100 matching unopened spools. Use the revision from list_filaments. Only attach a local JPG, PNG or WebP intended as a shared product sample. Returns updated inventory."
+        description = "Add 1 to 100 matching unopened spools with the revision from list_filaments. Use image_paths to append user-provided local JPG, PNG or WebP samples to the shared gallery. Returns updated inventory."
     )]
     async fn add_filaments(&self, Parameters(a): Parameters<AddFilamentsArgs>) -> ToolResult {
         self.call(move |root| {
-            let image = sample_photo(root, a.image_path)?;
+            let image = sample_photos(root, a.image_path, a.image_paths)?;
             filaments::add(root, a.fields, image)
         })
         .await
     }
 
     #[tool(
-        description = "Use the inventory revision and pass product_id as id to edit shared brand, material, color, code or image. Pass a numeric spool id to edit its status, price or measurement. Omitted fields are preserved."
+        description = "Use the inventory revision and product_id as id to edit shared details. Append photos with image_paths, replace the cover with image_path, or detach photos by zero-based remove_image_indices. Use a numeric spool id for its status, price or measurement. Omitted fields are preserved."
     )]
     async fn update_filament(&self, Parameters(a): Parameters<UpdateFilamentArgs>) -> ToolResult {
         self.call(move |root| {
-            let image = sample_photo(root, a.image_path)?;
+            let image = sample_photos(root, a.image_path, a.image_paths)?;
             filaments::update(root, a.id, a.fields, image)
         })
         .await
+    }
+
+    #[tool(
+        description = "Delete a product and all its spools by product_id, or one spool by numeric id. Only for explicit deletion requests. Deleting the last spool removes the product from inventory. Records and photos remain on disk."
+    )]
+    async fn delete_filament(&self, Parameters(a): Parameters<DeleteFilamentArgs>) -> ToolResult {
+        self.call(move |root| filaments::delete(root, a.id, &a.revision))
+            .await
     }
 
     #[tool(description = "Scan the library. Set dry_run=true to preview without writing files.")]
@@ -335,9 +362,9 @@ impl ServerHandler for Tools {
                  and edit only the new working copy. After saving, call get_model again for the \
                  current revision and files[].notes. Use set_file_notes to record verified changes \
                  to that copy. Reserve update_model for model-wide notes. For filament inventory, \
-                 use list_filaments before add_filaments or update_filament. Use its revision \
+                 use list_filaments before add_filaments, update_filament or delete_filament. Use its revision \
                  and distinguish shared product fields from physical spool IDs. Record only actual \
-                 weighings. Supply image_path only for an intended product sample."
+                 weighings. Supply image_paths only for intended product samples."
                     .into(),
             ),
         }
@@ -452,6 +479,7 @@ mod tests {
                 &["brand", "material", "color", "quantity", "revision"][..],
             ),
             ("update_filament", &["id", "revision"][..]),
+            ("delete_filament", &["id", "revision"][..]),
         ] {
             let tool = tools.iter().find(|item| item["name"] == name).unwrap();
             let schema = &tool["inputSchema"];
@@ -463,7 +491,10 @@ mod tests {
                     required.iter().all(|k| actual.contains(&json!(k))),
                     "{schema}"
                 );
-                assert!(schema["properties"]["image_path"].is_object(), "{schema}");
+                if name != "delete_filament" {
+                    assert!(schema["properties"]["image_path"].is_object(), "{schema}");
+                    assert!(schema["properties"]["image_paths"].is_object(), "{schema}");
+                }
             }
         }
         let empty = call(client, "list_filaments", json!({}), false).await;
@@ -509,7 +540,7 @@ mod tests {
         let filtered = call(
             client,
             "list_filaments",
-            json!({"query":"00123","status":"in_use"}),
+            json!({"query":"00123","material":"pla","status":"in_use"}),
             false,
         )
         .await;
@@ -541,6 +572,44 @@ mod tests {
         assert_eq!(reset["products"][0]["product_id"], product);
         assert_eq!(&reset["products"][0]["spools"], remaining);
         assert_eq!(fs::read_dir(image.parent().unwrap()).unwrap().count(), 2);
+        let unmatched = call(client, "list_filaments", json!({"material":"PL"}), false).await;
+        assert_eq!(unmatched["products"], json!([]));
+        let extra = root.join("extra.png");
+        ::image::DynamicImage::new_rgb8(4, 2).save(&extra).unwrap();
+        let mut request =
+            json!({"revision":reset["revision"],"id":product,"image_paths":[extra,"missing.png"]});
+        call(client, "update_filament", request.clone(), true).await;
+        assert_eq!(fs::read_dir(image.parent().unwrap()).unwrap().count(), 2);
+        request["image_paths"] = json!([extra, "示例.png"]);
+        let appended = call(client, "update_filament", request, false).await;
+        let photos = &appended["products"][0]["images"];
+        assert_eq!(photos.as_array().unwrap().len(), 2);
+        assert_eq!(photos[0], row["image"]);
+        let removed = call(
+            client,
+            "update_filament",
+            json!({"id":product,"revision":appended["revision"],"remove_image_indices":[0]}),
+            false,
+        )
+        .await;
+        assert_eq!(removed["products"][0]["image"], photos[1]);
+        let single = call(
+            client,
+            "delete_filament",
+            json!({"id":spools[0]["id"],"revision":removed["revision"]}),
+            false,
+        )
+        .await;
+        assert_eq!(single["products"][0]["spools"], json!([remaining[1]]));
+        let deleted = call(
+            client,
+            "delete_filament",
+            json!({"id":product,"revision":single["revision"]}),
+            false,
+        )
+        .await;
+        assert_eq!(deleted["products"], json!([]));
+        assert!(image.exists());
         assert!(!root.join("filaments.yaml").exists());
         assert!(!root.join("filament-images").exists());
     }
@@ -572,7 +641,7 @@ mod tests {
             .unwrap();
         let tools = exchange(&mut client, 1, "tools/list", json!({})).await;
         let list = tools["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 12);
+        assert_eq!(list.len(), 13);
         let notes_tool = list
             .iter()
             .find(|tool| tool["name"] == "set_file_notes")
