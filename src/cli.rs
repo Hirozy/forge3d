@@ -211,6 +211,16 @@ pub(crate) fn home() -> Result<PathBuf> {
         })
 }
 
+// Agent instructions and product folders belong to the same workspace.
+pub(crate) fn workspace(root: &Path, home: &Path) -> PathBuf {
+    let default = home.join("Forge3D");
+    if root == default.join("Models") {
+        default
+    } else {
+        root.to_owned()
+    }
+}
+
 fn config() -> Result<Config> {
     let path = home()?.join(".config/forge3d/config.yaml");
     match fs::read(&path) {

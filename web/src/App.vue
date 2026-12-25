@@ -4,6 +4,7 @@ import {
   Boxes,
   Heart,
   History,
+  Spool,
   Settings2,
   RefreshCw,
   Database,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-vue-next'
 import { t, locale } from './i18n'
 import Gallery from './Gallery.vue'
+import Filaments from './Filaments.vue'
 import Detail from './Detail.vue'
 import Dialogs from './Dialogs.vue'
 import {
@@ -38,12 +40,14 @@ const pages = computed(() => [
   { label: t('library'), icon: Boxes, key: 'library' },
   { label: t('favorites'), icon: Heart, key: 'favorites' },
   { label: t('recent'), icon: History, key: 'recent' },
+  { label: t('filaments'), icon: Spool, key: 'filaments' },
 ])
 const route = ref(location.hash)
 const page = computed(
   () => pages.value.find((p) => p.key === route.value.split('/')[0].slice(1)) ?? pages.value[0],
 )
 const selected = computed(() => {
+  if (page.value.key === 'filaments') return
   const key = route.value.split('/')[1]
   return (key && library.value.models.find((m) => encodeURIComponent(m.dir) === key)) || undefined
 })
@@ -157,7 +161,8 @@ onUnmounted(() => {
     </div>
     <div v-if="!ready" class="empty">{{ t('loadingLibrary') }}</div>
     <template v-else-if="library.root">
-      <Gallery v-show="!selected" :page="page" :hidden="!!selected" @visit="visit" />
+      <Filaments v-if="page.key === 'filaments'" />
+      <Gallery v-else v-show="!selected" :page="page" :hidden="!!selected" @visit="visit" />
       <Detail v-if="selected" :key="selected.dir" :model="selected" :back="page" />
     </template>
   </main>

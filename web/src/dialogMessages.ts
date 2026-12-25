@@ -25,8 +25,8 @@ export const dialogMessages = {
   dialogRebuilt: ['Index rebuilt', '索引已重建'],
   dialogInvalidName: ['Enter a valid file name.', '请输入有效的文件名。'],
   dialogIndexIntro: [
-    'This is a read-only preview. Build the index to add originals and attachments, create working copies, add favorites and edit model details.',
-    '当前是只读预览。建立索引后，就可以追加原始文件、上传附件、创建工作副本、收藏模型和编辑信息。',
+    'This is a read-only preview. Build the index to manage models, files and filament inventory.',
+    '当前是只读预览。建立索引后，就可以管理模型、文件和耗材库存。',
   ],
   dialogIndexCreates: ['Forge3D only creates', '这一步只创建'],
   dialogIndexKeeps: ['. Existing files and folders stay unchanged.', '，原件和现有目录保持原样。'],

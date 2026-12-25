@@ -38,15 +38,6 @@ struct Change {
     after: Option<String>,
 }
 
-fn workspace(root: &Path, home: &Path) -> PathBuf {
-    let default = home.join("Forge3D");
-    if root == default.join("Models") {
-        default
-    } else {
-        root.to_owned()
-    }
-}
-
 fn append(text: &str, block: &str) -> String {
     let separator = if text.is_empty() || text.ends_with("\n\n") {
         ""
@@ -213,7 +204,7 @@ fn plan(dir: &Directory, workspace: PathBuf, root: &Path, force: bool) -> Result
 
 fn location(root: &Path) -> Result<PathBuf> {
     let home = cli::home()?;
-    let folder = workspace(root, &home);
+    let folder = cli::workspace(root, &home);
     // Project setup must never turn into a global client configuration edit.
     let full = folder.canonicalize()?;
     if full.parent().is_none() || full == home.canonicalize()? {
@@ -327,6 +318,16 @@ mod tests {
         assert!(
             GUIDE.is_ascii()
                 && guide.contains(GUIDE)
+                && [
+                    "list_filaments",
+                    "add_filaments",
+                    "update_filament",
+                    "image_path",
+                    "Filaments/<product_id>/",
+                    "filament.yaml"
+                ]
+                .iter()
+                .all(|field| guide.contains(field))
                 && guide.starts_with("Keep local instructions.")
         );
         assert_eq!(

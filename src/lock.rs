@@ -194,7 +194,7 @@ pub fn publish(
     replace: bool,
     validate: impl FnOnce(u64) -> Result<()>,
 ) -> Result<()> {
-    if !valid_component(name) || (replace && name != "model.yaml") {
+    if !valid_component(name) || (replace && !matches!(name, "model.yaml" | "filament.yaml")) {
         return Err(AppError::new(
             "INVALID_PATH",
             "Invalid destination.",

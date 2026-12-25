@@ -209,6 +209,7 @@ export type Panel =
   | 'index'
   | 'settings'
   | 'agent'
+  | 'spool'
   | 'edit'
   | 'import'
   | UploadKind

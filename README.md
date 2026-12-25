@@ -130,6 +130,22 @@ Each video has its own play button. If a filename is already taken, enter a new 
 
 You can also download or reveal the original photo or video from the viewer. For 3MF files, use **Add originals** on the model page or **Import model** to create a separate model.
 
+## Track filament by spool
+
+Open **Filaments** and select **Add spools**. Enter the brand, material, color and quantity. You can add up to 100 matching spools at once. Each starts unopened and gets its own number. Use **Restock** to add more of the same filament.
+
+The optional **Filament code** identifies a product. You can search by code, and **Restock** fills it in for you. Codes preserve leading zeros and letter case. Different codes appear on separate rows even when the brand, material and color match.
+
+Brand, material, color, code and sample image belong to the product. Editing any of them updates all its spools and keeps the same product directory. To track a different variant, add it as a new product. Forge3D rejects edits that would merge two existing products.
+
+Expand a row and select **Open spool** or **Mark empty** on the spool you used. The stock count includes unopened spools and spools in use. Select **Out of stock** to find products with no spools left. If you enter prices, use the same currency throughout the library. The purchase total includes all recorded prices, even for empty spools.
+
+Use the pencil to correct a spool's details or status. You can also enter the net filament weight in whole grams, excluding the empty spool, and the date you weighed it. Forge3D keeps just the last reading. Clear the weight and save to remove it. Slicing and printing never change stock or estimate the remaining weight.
+
+When adding or editing a spool, select **Choose image** to attach a product photo or a picture of a printed sample. Click the thumbnail to enlarge it. Spools with matching brand, material, color and code share one image, including future restocks. Replacing or removing the image affects the whole group. Forge3D copies the original JPEG, PNG or WebP file (up to 16 MiB and 25 megapixels). Removing the association leaves the stored copy on disk.
+
+You can also ask an agent with image and local file access to manage stock. For example, "Add the two spools from this receipt. Use the separate photo of my test print as the sample image." The agent reads the receipt and calls the inventory tools. Only the image you choose for the product needs to be saved with the inventory.
+
 ## Try the CLI with a temporary library
 
 In PowerShell, create the temporary directory with `$demo = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))` and skip the `mktemp` line. Use `.\forge3d.exe` in place of `./forge3d`.
@@ -171,6 +187,20 @@ Use forward slashes for paths inside a model, such as `working/Color test.3mf`, 
 
 Back up each model directory, including its `model.yaml`. Forge3D reads the model name and source URL from this file. If the name is missing, it uses the directory name without the numeric prefix. Run `library rebuild` to regenerate the SQLite index.
 
+Back up the entire `Filaments/` folder in the workspace. For both `~/Forge3D` and `~/Forge3D/Models`, this is `~/Forge3D/Filaments/`. Other libraries use `<library root>/Filaments/`. Forge3D creates a UUID v7 directory per product on first use. Its `filament.yaml` holds the product details and a list of spools with individual status, price and last weighing. The optional sample image lives alongside it. Rebuilding the SQLite index leaves this folder intact.
+
+```text
+Forge3D/
+  Models/
+    034.Stormbreaker/
+  Filaments/
+    019bbb25-e800-7950-bc4c-cca6ac5712a2/
+      filament.yaml
+      sample.jpg
+```
+
+If you have an older `filaments.yaml` and no `Filaments/` folder, the first successful inventory write converts all products and copies their images. The old files stay in place as a backup. Use the new folder for subsequent backups.
+
 ## Set up Codex and Claude Code
 
 Open **Library settings → Set up agents**. Check the workspace, model library, executable and proposed file changes. Choose **Apply changes** to write the setup files. You can also preview and apply the same setup from the command line.
@@ -184,7 +214,7 @@ Start a new agent session in the displayed workspace and review any prompts to t
 
 | Workspace file | What Forge3D adds |
 | --- | --- |
-| `AGENTS.md` | English instructions for finding models, editing local working copies and recording changes |
+| `AGENTS.md` | English instructions for finding and editing models, recording changes and managing filament inventory |
 | `CLAUDE.md` | An `@AGENTS.md` import so both clients share the same instructions |
 | `.codex/config.toml` | The project-level `forge3d` MCP server for Codex |
 | `.mcp.json` | The project-level `forge3d` MCP server for Claude Code |
@@ -225,6 +255,10 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 | Move a working file to the system trash | — | `POST /models/{n}/trash` |
 | Open or reveal a file | `open_file`, `reveal_file` | `POST /models/{n}/open`, `POST /models/{n}/reveal` |
 | Rebuild the index | — | `POST /scan` with `{"rebuild":true}` |
+| List or search spools | `list_filaments` | `GET /filaments` returns the full inventory |
+| Add matching spools | `add_filaments` | `POST /filaments` |
+| Update a spool or its shared product details | `update_filament` | `PATCH /filaments/{id}` |
+| View a sample image | Read the returned `image` relative to `root` | `GET /filaments/{id}/image` |
 | Import local projects | — | `POST /models/import` with `multipart/form-data` fields `name`, `files`, and optional `url` |
 | Add an original to a model | — | `POST /models/{n}/originals` with one 3MF file in the `multipart/form-data` field `file` |
 | Upload an attachment | — | `POST /models/{n}/assets` with one `multipart/form-data` field named `file` |
@@ -232,6 +266,12 @@ The HTTP API runs under `/api/v1` on the web server. Include the `X-Forge3D: 1` 
 | View images or videos | — | `GET /models/{n}/image`, `GET /models/{n}/video` |
 
 Build the index before using HTTP to import projects, upload attachments, edit metadata, fork a project, or delete a working file. For downloads and media requests, set the `path` query parameter to a file path relative to the model directory. For images, also set `kind` to `cover`, `plate`, `picture` (designer photo), or `asset` (image attachment). Use the `plate` parameter for the plate number or the 1-based designer photo number.
+
+For MCP, call `list_filaments` with optional `query` (brand, material, color or code) and `status` filters. Use the returned inventory `revision` for writes and the numeric spool `id` for updates. All spools with the same `product_id` share the same product details. Status, price and measurement apply only to the selected spool. The MCP tools work without a web server or index. HTTP writes require an index and the `revision` from `GET /filaments`.
+
+To add spools, send `brand`, `material`, `color`, `quantity` (1–100) and optionally a filament `code` (a string of up to 80 characters, such as `"00123"`) and per-spool `price`. To edit a spool, send its `status` (`unopened`, `in_use` or `empty`) and any changed fields. Omitted fields stay unchanged. Send `"measurement":{"grams":245,"date":"2025-03-19"}` to record a weighing. Send `null` for `code`, `measurement` or `price` to clear it. On `METADATA_CONFLICT`, reload the inventory before retrying.
+
+For a sample image, pass `image_path` to `add_filaments` or `update_filament`. Use a regular local file with an absolute path or a path relative to the workspace `root` returned by `list_filaments`. This can differ from the model library root. HTTP accepts uploads only. Send a `multipart/form-data` request with the JSON payload in the `data` text field and a single file in `image`. To detach the shared photo, update a spool with `"remove_image":true` and omit the file.
 
 For `/trash`, send the file's `path`, `modified`, and `size` together with the model's `revision` as JSON. If the server returns `FILE_CHANGED` or `METADATA_CONFLICT`, fetch the details again and ask the user to confirm the new values. A successful response with warnings means the file has already moved. Check the warnings before taking further action.
 

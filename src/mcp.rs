@@ -1,7 +1,7 @@
 //! Stdio MCP tools share the same filesystem operations as the CLI and Web UI.
 use crate::{
-    AppError, ForkRequest, Patch, SearchInput, Slicer, actions, details, launch_result, scan,
-    search,
+    AppError, ForkRequest, Patch, SearchInput, Slicer, actions, details, filaments, launch_result,
+    scan, search,
 };
 use rmcp::{
     ErrorData, ServerHandler, ServiceExt,
@@ -29,6 +29,47 @@ struct ScanArgs {
 struct ModelArgs {
     /// Model number, including leading zeros, for example 034.
     number: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListFilamentsArgs {
+    /// Optional case-insensitive search across brand, material, color and product code.
+    #[serde(default)]
+    query: String,
+    /// Omit to include all statuses, including empty spools.
+    status: Option<filaments::Status>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AddFilamentsArgs {
+    /// Optional local sample photo, absolute or relative to the root from list_filaments.
+    /// Replaces the matching product's photo. Omit to reuse it.
+    image_path: Option<PathBuf>,
+    #[serde(flatten)]
+    fields: filaments::Add,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateFilamentArgs {
+    /// Physical spool ID from list_filaments, distinct from the product code.
+    id: u32,
+    /// Local sample photo, absolute or relative to the root from list_filaments.
+    /// Sets the photo for every spool of the matching product.
+    image_path: Option<PathBuf>,
+    #[serde(flatten)]
+    fields: filaments::Update,
+}
+
+fn sample_photo(
+    root: &Path,
+    path: Option<PathBuf>,
+) -> crate::Result<Option<filaments::sample::Sample>> {
+    path.as_deref()
+        .map(|p| filaments::sample::from_local(&filaments::workspace(root)?, p))
+        .transpose()
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -142,6 +183,36 @@ impl Tools {
 
 #[tool_router]
 impl Tools {
+    #[tool(
+        description = "List physical filament spools grouped by product_id, sample paths relative to the returned workspace root, and the current inventory revision. Filter by query or status. Read-only."
+    )]
+    async fn list_filaments(&self, Parameters(a): Parameters<ListFilamentsArgs>) -> ToolResult {
+        self.call(move |root| Ok(filaments::list(root)?.filter(&a.query, a.status)))
+            .await
+    }
+
+    #[tool(
+        description = "Add one batch of 1 to 100 matching unopened spools. Use the revision from list_filaments. Only attach a local JPG, PNG or WebP intended as a shared product sample. Returns updated inventory."
+    )]
+    async fn add_filaments(&self, Parameters(a): Parameters<AddFilamentsArgs>) -> ToolResult {
+        self.call(move |root| {
+            let image = sample_photo(root, a.image_path)?;
+            filaments::add(root, a.fields, image)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Update a physical spool by id and inventory revision. Keep its current status unless changing it. Omitted optional fields are preserved. Status, price and measurement apply to this spool only. Brand, material, color, code and image apply to ALL spools with this product_id."
+    )]
+    async fn update_filament(&self, Parameters(a): Parameters<UpdateFilamentArgs>) -> ToolResult {
+        self.call(move |root| {
+            let image = sample_photo(root, a.image_path)?;
+            filaments::update(root, a.id, a.fields, image)
+        })
+        .await
+    }
+
     #[tool(description = "Scan the library. Set dry_run=true to preview without writing files.")]
     async fn scan_library(&self, Parameters(args): Parameters<ScanArgs>) -> ToolResult {
         self.call(move |root| scan::scan(root, !args.dry_run)).await
@@ -263,7 +334,10 @@ impl ServerHandler for Tools {
                 "Use get_model for relative file paths. Before editing a 3MF locally, use fork_file \
                  and edit only the new working copy. After saving, call get_model again for the \
                  current revision and files[].notes. Use set_file_notes to record verified changes \
-                 to that copy. Reserve update_model for model-wide notes."
+                 to that copy. Reserve update_model for model-wide notes. For filament inventory, \
+                 use list_filaments before add_filaments or update_filament. Use its revision \
+                 and distinguish shared product fields from physical spool IDs. Record only actual \
+                 weighings. Supply image_path only for an intended product sample."
                     .into(),
             ),
         }
@@ -366,6 +440,105 @@ mod tests {
         object.clone()
     }
 
+    async fn check_filament_tools(
+        client: &mut BufReader<DuplexStream>,
+        root: &Path,
+        tools: &[Value],
+    ) {
+        for (name, required) in [
+            ("list_filaments", &[][..]),
+            (
+                "add_filaments",
+                &["brand", "material", "color", "quantity", "revision"][..],
+            ),
+            ("update_filament", &["id", "status", "revision"][..]),
+        ] {
+            let tool = tools.iter().find(|item| item["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["additionalProperties"], false, "{schema}");
+            if !required.is_empty() {
+                let actual = schema["required"].as_array().unwrap();
+                assert_eq!(actual.len(), required.len(), "{schema}");
+                assert!(
+                    required.iter().all(|k| actual.contains(&json!(k))),
+                    "{schema}"
+                );
+                assert!(schema["properties"]["image_path"].is_object(), "{schema}");
+            }
+        }
+        let empty = call(client, "list_filaments", json!({}), false).await;
+        assert_eq!(empty["spools"], json!([]));
+        assert_eq!(empty["root"], json!(root));
+        assert!(!root.join("Filaments").exists());
+        let mut bytes = Cursor::new(Vec::new());
+        ::image::DynamicImage::new_rgb8(2, 1)
+            .write_to(&mut bytes, ::image::ImageFormat::Png)
+            .unwrap();
+        let photo = root.join("示例.png");
+        fs::write(&photo, bytes.get_ref()).unwrap();
+        let args = json!({
+            "revision":empty["revision"], "brand":"Example", "material":"PLA", "color":"Blue",
+            "code":"00123", "quantity":2, "price":42.5, "image_path": photo
+        });
+        let added = call(client, "add_filaments", args.clone(), false).await;
+        let spools = added["spools"].as_array().unwrap();
+        assert_eq!(spools.len(), 2);
+        assert_eq!(spools[0]["image"], spools[1]["image"]);
+        let product = spools[0]["product_id"].as_str().unwrap();
+        assert_eq!(spools[1]["product_id"], product);
+        assert_eq!(
+            spools[0]["image"],
+            format!("Filaments/{product}/sample.png")
+        );
+        let image = root.join(spools[0]["image"].as_str().unwrap());
+        assert_eq!(fs::read(&image).unwrap(), *bytes.get_ref());
+        assert_eq!(fs::read(&photo).unwrap(), *bytes.get_ref());
+        assert_eq!(
+            call(client, "add_filaments", args, true).await["code"],
+            "METADATA_CONFLICT"
+        );
+        let edit = json!({"id":spools[1]["id"],"revision":added["revision"],"status":"in_use",
+                         "measurement":{"grams":320,"date":"2025-03-19"}});
+        let saved = call(client, "update_filament", edit.clone(), false).await;
+        assert_eq!(
+            call(client, "update_filament", edit, true).await["code"],
+            "METADATA_CONFLICT"
+        );
+        let filtered = call(
+            client,
+            "list_filaments",
+            json!({"query":"00123","status":"in_use"}),
+            false,
+        )
+        .await;
+        assert_eq!(filtered["revision"], saved["revision"]);
+        assert_eq!(filtered["spools"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["spools"][0]["measurement"]["grams"], 320);
+        assert_eq!(filtered["spools"][0]["id"], spools[1]["id"]);
+        let mut clear = json!({"revision":saved["revision"],"id":spools[1]["id"],"status":"empty",
+            "measurement":null,"price":null,"remove_image":true});
+        let cleared = call(client, "update_filament", clear.clone(), false).await;
+        assert!(
+            cleared["spools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s.get("image").is_none())
+        );
+        assert!(cleared["spools"][1].get("measurement").is_none());
+        assert!(cleared["spools"][1].get("price").is_none());
+        assert_eq!(cleared["spools"][0]["status"], "unopened");
+        clear["revision"] = cleared["revision"].clone();
+        clear["remove_image"] = json!(false);
+        clear["image_path"] = json!("示例.png");
+        let reset = call(client, "update_filament", clear, false).await;
+        assert_eq!(reset["spools"][0]["image"], spools[0]["image"]);
+        assert_eq!(reset["spools"][0]["product_id"], product);
+        assert_eq!(fs::read_dir(image.parent().unwrap()).unwrap().count(), 2);
+        assert!(!root.join("filaments.yaml").exists());
+        assert!(!root.join("filament-images").exists());
+    }
+
     #[tokio::test]
     async fn independent_stdio_round_trip() {
         let (tmp, source) = crate::server::tests::fixture();
@@ -393,7 +566,7 @@ mod tests {
             .unwrap();
         let tools = exchange(&mut client, 1, "tools/list", json!({})).await;
         let list = tools["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 9);
+        assert_eq!(list.len(), 12);
         let notes_tool = list
             .iter()
             .find(|tool| tool["name"] == "set_file_notes")
@@ -420,6 +593,8 @@ mod tests {
         );
         let preview = call(&mut client, "scan_library", json!({"dry_run":true}), false).await;
         assert_eq!(preview["indexed"], false);
+        assert!(!root.join(".forge3d").exists());
+        check_filament_tools(&mut client, &root, list).await;
         assert!(!root.join(".forge3d").exists());
         let library = call(&mut client, "search_models", json!({"query":"034"}), false).await;
         let library_root = Path::new(library["root"].as_str().unwrap());

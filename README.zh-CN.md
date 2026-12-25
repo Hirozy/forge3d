@@ -130,6 +130,22 @@ Forge3D 逐个检查文件，将通过检查的原件复制到当前模型的 `o
 
 在图片和视频预览窗口中也可以下载或定位原文件。添加 3MF 工程时，可在已有模型中选择「追加原始文件」，也可通过「导入模型」创建独立模型。
 
+## 按卷管理耗材
+
+打开「耗材库」，点击「耗材入库」，填写品牌、材质、颜色和数量。同款耗材一次最多入库 100 卷，每卷都有独立编号，初始状态为「未开封」。再次购买同款耗材时，点击该行的「补货」即可。
+
+「耗材编码」为选填项，用于标识产品。可以按编码搜索，补货时会自动带入。编码保留前导零和字母大小写。品牌、材质和颜色相同但编码不同的耗材会分行显示。
+
+品牌、材质、颜色、编码和示例图由同款耗材的所有料卷共享。修改这些信息时，所有料卷同步更新，产品目录保持不变。购买不同款式时，请单独入库。如果修改后会与另一款已有耗材重复，Forge3D 会提示核对，避免合并库存。
+
+展开耗材行，找到对应编号，点击「开封」或「标记耗尽」。库存只统计未开封和使用中的料卷。点击「已无库存」可以找出已经用完的耗材。每卷购入价可以留空。填写时请统一币种，购入金额会合计所有已填价格，包括已耗尽的料卷。
+
+点击铅笔图标可以修改料卷信息或纠正状态。需要称重时，扣除空盘重量，按整克填写耗材净重和称重日期。Forge3D 只保留最近一次实测记录，清空净重并保存即可移除。切片和打印不会自动扣减库存，也不会推算剩余克数。
+
+入库或编辑时，点击「选择图片」，可以上传耗材照片或打印色卡。点击列表中的缩略图可查看大图。品牌、材质、颜色和编码一致的料卷共用一张示例图，补货时自动沿用。更换或移除图片对同款料卷一起生效。Forge3D 会复制 JPEG、PNG 或 WebP 原图，文件最大 16 MiB，最多 2500 万像素。移除示例图后，磁盘上的图片副本仍会保留。
+
+也可以让能读图并访问本地文件的 Agent 管理库存。例如「把订单里的两卷耗材入库，用我另外发的打印色卡作为示例图」。Agent 负责识别订单并调用库存工具，只有指定的示例图需要存入耗材库。
+
 ## 用临时库试用命令行
 
 在 PowerShell 中，先用 `$demo = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))` 创建临时目录，跳过示例中的 `mktemp` 命令，并把 `./forge3d` 换成 `.\forge3d.exe`。
@@ -171,6 +187,20 @@ CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用�
 
 备份时保留每个模型的完整目录，包括 `model.yaml`。Forge3D 从该文件读取模型名称和来源链接。未设置名称时，程序使用去掉编号前缀的目录名。运行 `library rebuild` 可重建 SQLite 索引。
 
+请完整备份工作目录下的 `Filaments/`。模型库位于 `~/Forge3D` 或 `~/Forge3D/Models` 时，耗材都存放在 `~/Forge3D/Filaments/`。其他模型库使用 `<模型库根目录>/Filaments/`。每款耗材首次入库时，Forge3D 会创建一个以 UUID v7 命名的目录。其中的 `filament.yaml` 保存产品信息和料卷列表，逐卷记录状态、购入价和最近一次实测重量。可选的示例图保存在同一目录。重建 SQLite 索引不会改动耗材目录。
+
+```text
+Forge3D/
+  Models/
+    034.Stormbreaker/
+  Filaments/
+    019bbb25-e800-7950-bc4c-cca6ac5712a2/
+      filament.yaml
+      sample.jpg
+```
+
+如果已有旧版 `filaments.yaml` 且还没有 `Filaments/` 目录，首次成功写入库存时会自动转换所有耗材并复制示例图。旧文件留在原处作为备份。此后请备份新目录。
+
 ## 初始化 Codex 和 Claude Code
 
 打开「模型库设置」→「初始化 Agent」，核对工作目录、模型库、程序路径和待修改的文件。点击「确认初始化」后才会写入。也可通过命令行先预览，再初始化。
@@ -184,7 +214,7 @@ CLI 和 MCP 无须启动网页。即使网页处于预览模式，显式调用�
 
 | 工作目录中的文件 | Forge3D 添加的内容 |
 | --- | --- |
-| `AGENTS.md` | 英文操作说明，涵盖查找模型、在本地编辑工作副本和记录改动 |
+| `AGENTS.md` | 英文操作说明，涵盖查找和编辑模型、记录改动及管理耗材库存 |
 | `CLAUDE.md` | 通过 `@AGENTS.md` 引用同一份说明 |
 | `.codex/config.toml` | Codex 的项目级 `forge3d` MCP 服务配置 |
 | `.mcp.json` | Claude Code 的项目级 `forge3d` MCP 服务配置 |
@@ -225,6 +255,10 @@ args = ["mcp"]
 | 将工作文件移到系统废纸篓或回收站 | — | `POST /models/{n}/trash` |
 | 打开、定位 | `open_file`、`reveal_file` | `POST /models/{n}/open`、`POST /models/{n}/reveal` |
 | 重建索引 | — | `POST /scan`，传 `{"rebuild":true}` |
+| 查看或搜索耗材 | `list_filaments` | `GET /filaments` 返回全部库存 |
+| 批量入库同款耗材 | `add_filaments` | `POST /filaments` |
+| 更新单卷耗材或同款共享信息 | `update_filament` | `PATCH /filaments/{id}` |
+| 查看耗材示例图 | 以 `root` 为根目录读取返回的 `image` 路径 | `GET /filaments/{id}/image` |
 | 导入本机工程 | — | `POST /models/import`，使用 `multipart/form-data` 提交 `name`、`files` 和可选的 `url` |
 | 追加原始文件 | — | `POST /models/{n}/originals`，使用 `multipart/form-data` 的 `file` 字段，每次提交一个 3MF 原件 |
 | 上传附件 | — | `POST /models/{n}/assets`，使用 `multipart/form-data` 的 `file` 字段，每次提交一个文件 |
@@ -232,6 +266,12 @@ args = ["mcp"]
 | 查看图片和视频 | — | `GET /models/{n}/image`、`GET /models/{n}/video` |
 
 通过 HTTP 导入工程、上传附件、更新模型、创建副本或删除工作文件前，须先建立索引。下载附件、查看图片或视频时，查询参数 `path` 使用模型内的相对路径。图片还需指定 `kind`，可选 `cover`（封面）、`plate`（打印盘）、`picture`（作者展示图）或 `asset`（图片附件）。用 `plate` 参数指定盘号或从 1 开始的展示图序号。
+
+使用 MCP 时，先调用 `list_filaments`，可用 `query` 搜索品牌、材质、颜色或编码，用 `status` 筛选状态。写入时传回库存的 `revision`，更新时再指定料卷的数字编号 `id`。相同 `product_id` 的料卷共用产品信息。状态、购入价和称重只对选中的料卷生效。MCP 无须启动网页或建立索引。通过 HTTP 修改库存前须先建立索引，并传入 `GET /filaments` 返回的 `revision`。
+
+入库时传入 `brand`、`material`、`color`、`quantity`（1 至 100），还可填写耗材编码 `code`（最多 80 个字符的字符串，如 `"00123"`）和每卷购入价 `price`。更新单卷时传入 `status`（`unopened`、`in_use` 或 `empty`）和要修改的字段，省略的字段保持不变。称重时可传 `"measurement":{"grams":245,"date":"2025-03-19"}`。将 `code`、`measurement` 或 `price` 设为 `null` 可清空对应记录。遇到 `METADATA_CONFLICT` 时请重新读取库存并核对后再试。
+
+通过 MCP 添加或更换示例图时，给 `add_filaments` 或 `update_filament` 传入 `image_path`，填写本地普通文件的绝对路径，或相对于 `list_filaments` 返回的工作目录 `root` 的路径。这个目录可能与模型库根目录不同。HTTP 只接受文件上传。使用 `multipart/form-data`，将 JSON 请求体放在文本字段 `data` 中，图片文件放在 `image` 中。移除同款耗材的示例图时，更新任意一卷，传入 `"remove_image":true` 并省略图片。
 
 调用 `/trash` 时，将文件的 `path`、`modified`、`size` 和模型的 `revision` 放入 JSON 请求体。收到 `FILE_CHANGED` 或 `METADATA_CONFLICT` 时，重新读取详情并请用户确认。成功响应中若有警告，说明文件已移走，请按提示处理，避免重复提交。
 

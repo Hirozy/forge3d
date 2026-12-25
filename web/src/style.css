@@ -1505,12 +1505,19 @@ dt {
     gap: 4px;
   }
 }
+@media (min-width: 801px) and (max-width: 1030px) {
+  nav {
+    gap: 14px;
+    margin-left: 20px;
+  }
+  .status .status-label,
+  .status .index-link {
+    display: none;
+  }
+}
 @media (max-width: 940px) {
   .wrap {
     width: 94%;
-  }
-  .status:not(.live) .status-label {
-    display: none;
   }
   .top-tools {
     gap: 2px;
@@ -1606,7 +1613,8 @@ dt {
     width: 100%;
     height: 43px;
     margin: 0;
-    gap: 22px;
+    gap: 6px;
+    justify-content: space-between;
   }
   nav a {
     font-size: 13px;
@@ -1852,8 +1860,8 @@ dt {
   .top-tools .vline {
     display: none;
   }
-  nav {
-    gap: 14px;
+  nav a svg {
+    display: none;
   }
   .toolbar .plain,
   .filters .outline {
@@ -1868,7 +1876,6 @@ dt {
   }
 }
 @media (max-width: 360px) {
-  nav a svg,
   .model-actions svg,
   .filters svg:last-child {
     display: none;

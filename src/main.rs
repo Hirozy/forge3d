@@ -1,6 +1,7 @@
 mod actions;
 mod agent;
 mod cli;
+mod filaments;
 mod image;
 mod import;
 mod index;

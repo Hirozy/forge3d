@@ -54,6 +54,8 @@ import Viewer from './Viewer.vue'
 import Preview from './Preview.vue'
 import FileUpload from './FileUpload.vue'
 import AgentSetup from './AgentSetup.vue'
+import SpoolForm from './SpoolForm.vue'
+import { spoolDraft } from './filaments'
 
 const emit = defineEmits<{ visit: [model: Model] }>()
 const dialog = ref<HTMLDialogElement>()
@@ -64,6 +66,7 @@ const titles = computed(() => ({
   index: t('dialogIndexTitle'),
   settings: t('settings'),
   agent: t('agentInit'),
+  spool: spoolDraft.value?.id ? t('editSpool', { id: spoolDraft.value.id }) : t('addSpools'),
   import: t('importModel'),
   assets: t('addAttachments'),
   originals: t('addOriginals'),
@@ -287,6 +290,7 @@ function trashWorking() {
         <p class="dim">Forge3D 0.1 · {{ t('dialogLocal') }}</p>
       </template>
       <AgentSetup v-else-if="panel === 'agent'" @back="dismiss" />
+      <SpoolForm v-else-if="panel === 'spool'" />
       <form v-else-if="panel === 'import'" @submit.prevent="importFiles">
         <label class="dropzone" @dragover.prevent @drop.prevent="choose($event.dataTransfer?.files || null)">
           <UploadCloud :size="28" /><strong aria-live="polite">{{

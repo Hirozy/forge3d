@@ -2,7 +2,7 @@
 //! path but never passes a local source path to the import or media APIs.
 use crate::{
     AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, agent, details,
-    image, import, index, launch_result, scan,
+    filaments, image, import, index, launch_result, scan,
     uploads::{self, Destination},
 };
 use axum::{
@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{MethodRouter, get, post},
+    routing::{MethodRouter, get, patch, post},
 };
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -44,6 +44,8 @@ struct Web;
 
 const UPLOAD_LIMIT: usize = 1 << 30;
 const JSON_LIMIT: usize = 1 << 20;
+// Allow multipart framing in addition to the individual field limits.
+const FILAMENT_LIMIT: usize = filaments::sample::LIMIT + JSON_LIMIT + (64 << 10);
 
 struct Api {
     root: PathBuf,
@@ -187,6 +189,17 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
 fn router(api: Shared) -> Router {
     Router::new()
         .route("/api/v1/agent/init", get(preview_agent).post(init_agent))
+        .route(
+            "/api/v1/filaments",
+            get(list_filaments)
+                .post(add_filaments)
+                .layer(DefaultBodyLimit::max(FILAMENT_LIMIT)),
+        )
+        .route(
+            "/api/v1/filaments/{id}",
+            patch(update_filament).layer(DefaultBodyLimit::max(FILAMENT_LIMIT)),
+        )
+        .route("/api/v1/filaments/{id}/image", get(filament_image))
         .route("/api/v1/models", get(models))
         .route("/api/v1/models/{number}", get(model).patch(update))
         .route("/api/v1/models/{number}/image", get(media))
@@ -422,6 +435,128 @@ async fn init_agent(State(api): State<Shared>, request: Request) -> Result<Json<
     blocking(move || agent::init(&api.root, Some(&args.revision), args.force))
         .await
         .map(Json)
+}
+
+async fn list_filaments(State(api): State<Shared>) -> Result<Json<filaments::Inventory>> {
+    blocking(move || filaments::list(&api.root)).await.map(Json)
+}
+
+fn spool_id(id: &str) -> Result<u32> {
+    id.parse::<std::num::NonZeroU32>()
+        .map(std::num::NonZeroU32::get)
+        .map_err(|_| AppError::new("INVALID_ARGUMENT", "Invalid spool ID.", "料卷编号无效"))
+}
+
+async fn filament_image(
+    State(api): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let id = spool_id(&id)?;
+    blocking(move || {
+        let (bytes, mime) = filaments::image(&api.root, id)?;
+        Ok(cached(&headers, mime, bytes))
+    })
+    .await
+}
+
+// Keep web uploads separate from MCP's local image paths. Read the whole
+// form before any write so a truncated or duplicate part cannot add stock.
+async fn filament_request<T: DeserializeOwned>(request: Request) -> Result<(T, Option<Vec<u8>>)> {
+    let multipart = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("multipart/form-data"));
+    if !multipart {
+        return Ok((parse(request).await?, None));
+    }
+    let invalid = || {
+        AppError::new(
+            "INVALID_REQUEST",
+            "Send one JSON data field and one complete image file in the image field.",
+            "请在 data 字段提交一份 JSON，在 image 字段上传一张完整的示例图。",
+        )
+    };
+    let large = || {
+        AppError::new(
+            "FILE_TOO_LARGE",
+            "Limit the sample image to 16 MiB and the JSON data to 1 MiB.",
+            "耗材示例图最大为 16 MiB，JSON 数据最大为 1 MiB。",
+        )
+    };
+    if exceeds_limit(&request, FILAMENT_LIMIT) {
+        return Err(large());
+    }
+    let read_error = |err: axum::extract::multipart::MultipartError| {
+        if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            large()
+        } else {
+            invalid()
+        }
+    };
+    let mut form = Multipart::from_request(request, &())
+        .await
+        .map_err(|_| invalid())?;
+    let (mut data, mut image) = (None, None);
+    while let Some(mut part) = form.next_field().await.map_err(read_error)? {
+        let (target, limit) = match (part.name(), part.file_name()) {
+            (Some("data"), None) if data.is_none() => (&mut data, JSON_LIMIT),
+            (Some("image"), Some(name))
+                if image.is_none() && crate::platform::fs::valid_component(name) =>
+            {
+                (&mut image, filaments::sample::LIMIT)
+            }
+            _ => return Err(invalid()),
+        };
+        let mut bytes = Vec::new();
+        while let Some(chunk) = part.chunk().await.map_err(read_error)? {
+            if bytes.len() + chunk.len() > limit {
+                return Err(large());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        *target = Some(bytes);
+    }
+    let data = data.ok_or_else(invalid)?;
+    let image = image.ok_or_else(invalid)?;
+    Ok((
+        serde_json::from_slice(&data).map_err(|_| invalid_request())?,
+        Some(image),
+    ))
+}
+
+async fn add_filaments(
+    State(api): State<Shared>,
+    request: Request,
+) -> Result<Json<filaments::Inventory>> {
+    api.writable()?;
+    let (args, image) = filament_request(request).await?;
+    blocking(move || {
+        let sample = image.map(filaments::sample::from_bytes).transpose()?;
+        api.writable()?;
+        filaments::add(&api.root, args, sample)
+    })
+    .await
+    .map(Json)
+}
+
+async fn update_filament(
+    State(api): State<Shared>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<filaments::Inventory>> {
+    api.writable()?;
+    let id = spool_id(&id)?;
+    let (args, image) = filament_request(request).await?;
+    blocking(move || {
+        let sample = image.map(filaments::sample::from_bytes).transpose()?;
+        api.writable()?;
+        filaments::update(&api.root, id, args, sample)
+    })
+    .await
+    .map(Json)
 }
 
 async fn models(
@@ -1164,6 +1299,173 @@ pub(crate) mod tests {
                 .iter()
                 .all(|f| f["status"] == "unchanged")
         );
+    }
+
+    #[tokio::test]
+    async fn filaments_require_index_and_current_inventory_revision() {
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = app(&tmp);
+        let route = "/filaments";
+        let get = async || {
+            let (status, _, body) = request(&app, "GET", route, "", &[]).await;
+            assert_eq!(status, 200);
+            serde_json::from_slice::<Value>(&body).unwrap()
+        };
+        let initial = get().await;
+        assert_eq!(initial["spools"], json!([]));
+        let add = json!({
+            "revision": initial["revision"], "brand": "Demo", "material": "PLA",
+            "color": "黑色", "code": "0024", "quantity": 2, "price": 42.5
+        });
+        for (method, url) in [("POST", route), ("PATCH", "/filaments/1")] {
+            assert_eq!(request(&app, method, url, "", &[]).await.0, 403);
+            let (status, _, body) = request(&app, method, url, "", WRITE).await;
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["code"],
+                "INDEX_REQUIRED"
+            );
+        }
+        assert!(!tmp.path().join("Filaments").exists());
+        assert_eq!(request(&app, "POST", "/scan", "", WRITE).await.0, 200);
+        let post = || request(&app, "POST", route, add.to_string(), WRITE);
+        let (status, _, body) = post().await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let added: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(added["spools"].as_array().unwrap().len(), 2);
+        assert_eq!(post().await.0, 409);
+
+        let edit = json!({
+            "revision": added["revision"], "brand": "Demo", "material": "PLA",
+            "color": "黑色", "status": "in_use", "price": 42.5,
+            "measurement": {"grams": 380, "date": "2025-01-01"}
+        });
+        let zh = &[("x-forge3d", "1"), ("accept-language", "zh-CN")];
+        let (status, _, body) = request(&app, "PATCH", "/filaments/0", edit.to_string(), zh).await;
+        assert_eq!(status, 400);
+        assert!(String::from_utf8(body).unwrap().contains("料卷编号无效"));
+        let url = format!("/filaments/{}", added["spools"][0]["id"]);
+        let patch = || request(&app, "PATCH", &url, edit.to_string(), WRITE);
+        let (status, _, body) = patch().await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let saved: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(saved["spools"][0]["measurement"], edit["measurement"]);
+        assert_eq!(saved["spools"][0]["code"], "0024");
+        assert_eq!(saved["spools"][1]["code"], "0024");
+        assert_eq!(saved["spools"][0]["status"], "in_use");
+        assert_eq!(saved["spools"][1]["status"], "unopened");
+        let (status, _, body) = patch().await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["code"],
+            "METADATA_CONFLICT"
+        );
+        assert_eq!(get().await, saved);
+    }
+
+    #[tokio::test]
+    async fn filament_image_follows_the_product_and_inventory_revision() {
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = app(&tmp);
+        scan::scan(tmp.path(), true).unwrap();
+        let new = json!({
+            "revision":"missing", "brand":"Demo", "material":"PLA", "color":"Red", "quantity":2
+        });
+        let png = |width| {
+            let mut out = Cursor::new(Vec::new());
+            ::image::DynamicImage::new_rgb8(width, 1)
+                .write_to(&mut out, ::image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        let form = |args: &Value, bytes: &[u8]| {
+            let mut body = format!(
+                "--BOUND\r\nContent-Disposition: form-data; name=\"data\"\r\n\r\n{args}\r\n\
+                 --BOUND\r\nContent-Disposition: form-data; name=\"image\"; filename=\"sample.png\"\r\n\r\n"
+            ).into_bytes();
+            body.extend_from_slice(bytes);
+            body.extend_from_slice(b"\r\n--BOUND--\r\n");
+            body
+        };
+        let bytes = png(1);
+        let body = form(&new, &bytes);
+        let (status, _, response) = request(&app, "POST", "/filaments", body, UPLOAD).await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+        let added: Value = serde_json::from_slice(&response).unwrap();
+        assert!(added["spools"][0]["image"].is_string());
+        assert_eq!(added["spools"][0]["image"], added["spools"][1]["image"]);
+        let url = "/filaments/2/image?v=1";
+        let (status, headers, data) = request(&app, "GET", url, "", &[]).await;
+        assert_eq!(status, 200);
+        assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(data, bytes);
+        let cached = &[("if-none-match", headers[header::ETAG].to_str().unwrap())];
+        assert_eq!(request(&app, "GET", url, "", cached).await.0, 304);
+        let route = "/filaments/1";
+        let replacement = png(2);
+        let mut change = json!({"revision":"missing","status":"in_use"});
+        let stale = form(&change, &replacement);
+        assert_eq!(request(&app, "PATCH", route, stale, UPLOAD).await.0, 409);
+        assert_eq!(request(&app, "GET", url, "", &[]).await.2, bytes);
+        change["revision"] = added["revision"].clone();
+        let valid = form(&change, &replacement);
+        let (status, _, response) = request(&app, "PATCH", route, valid, UPLOAD).await;
+        assert_eq!(status, 200);
+        assert_eq!(request(&app, "GET", url, "", cached).await.2, replacement);
+        let saved: Value = serde_json::from_slice(&response).unwrap();
+        let clear = json!({"revision":saved["revision"], "status":"in_use", "remove_image":true});
+        assert_eq!(
+            request(&app, "PATCH", route, clear.to_string(), WRITE)
+                .await
+                .0,
+            200
+        );
+        assert_eq!(request(&app, "GET", url, "", &[]).await.0, 404);
+    }
+
+    #[tokio::test]
+    async fn malformed_filament_forms_do_not_change_stock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = app(&tmp);
+        scan::scan(tmp.path(), true).unwrap();
+        let data =
+            r#"{"revision":"missing","brand":"Demo","material":"PLA","color":"Red","quantity":1}"#;
+        let field =
+            format!("--BOUND\r\nContent-Disposition: form-data; name=\"data\"\r\n\r\n{data}\r\n");
+        let file =
+            "--BOUND\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\n\r\n";
+        let end = "--BOUND--\r\n";
+        let upload = |body| request(&app, "POST", "/filaments", body, UPLOAD);
+        for invalid in [
+            format!("{field}{end}"),
+            format!("{field}{field}{end}"),
+            format!("{field}{file}truncated"),
+            format!("{field}{file}<svg/>\r\n{end}"),
+            format!("{field}{file}one\r\n{file}two\r\n{end}"),
+            format!("{field}{file}image\r\n{end}").replace("a.png", "../outside.png"),
+        ] {
+            assert_eq!(upload(invalid).await.0, 400);
+        }
+        let large = format!(
+            "{field}{file}{}\r\n{end}",
+            "x".repeat(filaments::sample::LIMIT + 1)
+        );
+        assert_eq!(upload(large).await.0, 413);
+        let large = field.replace(data, &" ".repeat(JSON_LIMIT + 1));
+        assert_eq!(upload(format!("{large}{end}")).await.0, 413);
+        let mut path = serde_json::from_str::<Value>(data).unwrap();
+        path["image_path"] = "local.png".into();
+        assert_eq!(
+            request(&app, "POST", "/filaments", path.to_string(), WRITE)
+                .await
+                .0,
+            400
+        );
+        assert!(!tmp.path().join("Filaments").exists());
+        assert!(!tmp.path().join("filament-images").exists());
     }
 
     #[tokio::test]

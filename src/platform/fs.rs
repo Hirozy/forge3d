@@ -104,6 +104,53 @@ pub fn child_file(parent: &Directory, name: &str) -> io::Result<std::fs::File> {
     open_child_file(parent, name)
 }
 
+/// Open an explicit local source supplied by a desktop agent. An absolute
+/// path may include hidden staging directories. Pin each component just as
+/// for library-relative paths, and never resolve a network share or '..'.
+pub fn open_local_source(
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> io::Result<std::fs::File> {
+    use std::path::Component;
+    #[cfg(windows)]
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        use std::path::Prefix;
+        if !path.is_absolute()
+            || !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        {
+            return Err(invalid_path());
+        }
+    }
+    let parent = path.parent().ok_or_else(invalid_path)?;
+    let name = path
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or_else(invalid_path)?;
+    let (base, relative) = if path.is_absolute() {
+        let base = if parent.starts_with(root) && root.is_absolute() {
+            root
+        } else {
+            parent.ancestors().last().ok_or_else(invalid_path)?
+        };
+        (base, parent.strip_prefix(base).map_err(|_| invalid_path())?)
+    } else {
+        (root, parent)
+    };
+    let mut dir = open_root(base)?;
+    for part in relative.components() {
+        let Component::Normal(part) = part else {
+            return Err(invalid_path());
+        };
+        let part = part.to_str().ok_or_else(invalid_path)?;
+        #[cfg(windows)]
+        if !valid_windows_name(part) || part.contains(['/', '\\']) {
+            return Err(invalid_path());
+        }
+        dir = open_child_dir(&dir, part)?;
+    }
+    child_file(&dir, name)
+}
+
 pub fn list(dir: &Directory) -> io::Result<Vec<String>> {
     let mut entries = read_names(dir)?;
     entries.retain(|name| valid_component(name));
