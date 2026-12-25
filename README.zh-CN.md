@@ -22,7 +22,7 @@ New-Item -ItemType Directory -Force "$env:USERPROFILE\Forge3D" | Out-Null
 .\forge3d.exe serve
 ```
 
-打开[本机图库](http://127.0.0.1:7331/)。服务只监听本机回环地址。端口被占用时，可在启动命令末尾加上 `--port 0` 自动选择空闲端口，再打开终端显示的地址。按 `Ctrl+C` 停止服务。
+打开终端中 **Web UI** 一栏显示的地址，默认为 [http://127.0.0.1:7331/](http://127.0.0.1:7331/)。服务只监听本机回环地址。端口被占用时，可在启动命令末尾加上 `--port 0` 自动选择空闲端口。启动时还会显示版本号、模型库目录、模型数、项目数和索引状态。按 `Ctrl+C` 停止服务。
 
 **首次打开未建索引的库时，网页仅预览。** 确认目录后再选择「建立索引」。此操作创建 `.forge3d/library.db`，不移动原件，也不批量生成 `model.yaml`。已有索引的库会自动刷新。
 
@@ -66,6 +66,8 @@ orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
 命令行（CLI）的帮助、提示和错误信息始终使用英文。切换界面语言不会翻译模型名称、文件名或路径。
 
 默认情况下，CLI 将错误和建议以纯文本写入标准错误输出（stderr）。脚本可加上 `--json`，从 stderr 读取 JSON 格式的错误，包括参数解析错误。命令失败时返回非零退出码。
+
+`forge3d serve` 将启动信息写入 stderr，标准输出（stdout）保持为空。脚本可运行 `forge3d serve --port 0 --json`，服务就绪时从 stderr 读取一行 JSON。取出 `ready` 事件中的 `url` 即可获得实际访问地址。该事件还包含 `version`、`root`、`indexed`、`models` 和 `projects`。
 
 ## Shell 自动补全
 

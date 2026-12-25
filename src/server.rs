@@ -46,6 +46,7 @@ const UPLOAD_LIMIT: usize = 1 << 30;
 const JSON_LIMIT: usize = 1 << 20;
 // Allow multipart framing in addition to the individual field limits.
 const FILAMENT_LIMIT: usize = filaments::sample::BATCH_LIMIT + JSON_LIMIT + (64 << 10);
+pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 
 struct Api {
     root: PathBuf,
@@ -97,8 +98,8 @@ async fn blocking<T: Send + 'static>(
     })?
 }
 
-async fn refresh_index(api: Shared) {
-    let mut timer = time::interval(Duration::from_secs(3));
+async fn refresh_index(api: Shared, json: bool) {
+    let mut timer = time::interval(REFRESH_INTERVAL);
     timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
@@ -111,14 +112,30 @@ async fn refresh_index(api: Shared) {
         })
         .await
         {
-            eprintln!("Could not refresh the index. {e}");
+            if json {
+                eprintln!("{}", serde_json::json!(e));
+            } else {
+                eprintln!("Could not refresh the index. {e}");
+            }
         }
     }
 }
 
-pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
+pub async fn serve(root: PathBuf, port: u16, json: bool) -> Result<()> {
     let dir = root.clone();
-    let initial = blocking(move || scan::scan(&dir, false)).await?;
+    let initial = blocking(move || {
+        scan::scan(&dir, false).map_err(|mut err| {
+            err.message = if err.code == "NOT_FOUND" && !dir.exists() {
+                format!(
+                    "Library folder '{}' does not exist. Create it or use --root to select an existing folder.",
+                    dir.display()
+                )
+            } else {
+                format!("Could not scan the library at '{}'. {err}", dir.display())
+            };
+            err
+        })
+    }).await?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|err| {
@@ -134,6 +151,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
             error
         })?;
     let addr = listener.local_addr()?;
+    let banner = crate::cli::server_banner(&initial, addr, json);
     let api = Arc::new(Api {
         root,
         port: addr.port(),
@@ -146,8 +164,8 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
     let mut terminate = tokio::signal::windows::ctrl_break()?;
     let mut clients = JoinSet::new();
     let (stop, _) = watch::channel(());
-    let refresh = tokio::spawn(refresh_index(api.clone()));
-    eprintln!("Forge3D  http://{addr}/\n{}", api.root.display());
+    anstream::eprintln!("{banner}");
+    let refresh = tokio::spawn(refresh_index(api, json));
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     loop {
@@ -1217,6 +1235,40 @@ pub(crate) mod tests {
         let data = zip.finish().unwrap().into_inner();
         fs::write(dir.join("A+B.3mf"), &data).unwrap();
         (tmp, data)
+    }
+
+    #[test]
+    fn startup_reports_the_bound_address_and_initial_library() {
+        let (tmp, _) = fixture();
+        fs::write(tmp.path().join("034.暴风/photo.png"), b"sample").unwrap();
+        let mut library = scan::scan(tmp.path(), false).unwrap();
+        let addr = "127.0.0.1:51023".parse().unwrap();
+        let banner = crate::cli::server_banner(&library, addr, false);
+        for part in [
+            env!("CARGO_PKG_VERSION"),
+            "http://127.0.0.1:51023/",
+            &library.root,
+            "1 model, 1 project",
+            "Read-only preview",
+            "Build index",
+            "Ctrl+C",
+        ] {
+            assert!(banner.contains(part), "{banner}");
+        }
+        library.indexed = true;
+        let indexed = crate::cli::server_banner(&library, addr, false);
+        assert!(indexed.contains("Indexed") && indexed.contains("auto-refresh"));
+        assert!(!indexed.contains("Build index"));
+        let json = crate::cli::server_banner(&library, addr, true);
+        assert_eq!(json.lines().count(), 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&json).unwrap(),
+            serde_json::json!({
+                "event": "ready", "version": env!("CARGO_PKG_VERSION"),
+                "url": "http://127.0.0.1:51023/", "root": library.root,
+                "indexed": true, "models": 1, "projects": 1
+            })
+        );
     }
 
     fn app(tmp: &TempDir) -> Router {

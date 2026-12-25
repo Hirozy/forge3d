@@ -2,7 +2,11 @@ use crate::{
     AppError, ForkRequest, Library, Patch, Result, SearchInput, Slicer, actions, agent, import,
     mcp, scan, server,
 };
-use clap::{CommandFactory, Parser, Subcommand, ValueHint, error::ErrorKind};
+use clap::{
+    CommandFactory, Parser, Subcommand, ValueHint,
+    builder::styling::{AnsiColor, Style},
+    error::ErrorKind,
+};
 use clap_complete::aot::{Generator, Shell};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -50,6 +54,7 @@ enum CliCommand {
 enum Command {
     /// Serve the web app on 127.0.0.1.
     Serve {
+        /// Listening port. Use 0 to pick a free port and print its URL.
         #[arg(long, default_value_t = 7331)]
         port: u16,
     },
@@ -271,7 +276,7 @@ fn resolve_root(override_root: Option<PathBuf>) -> Result<PathBuf> {
 
 // Resolve relative paths before entering the workspace. Never create a
 // workspace or a library as a side effect of starting a read-only service.
-fn serve(root: PathBuf, port: Option<u16>) -> Result<()> {
+fn serve(root: PathBuf, port: Option<u16>, json: bool) -> Result<()> {
     if let Err(err) = env::set_current_dir(home()?.join("Forge3D"))
         && err.kind() != io::ErrorKind::NotFound
     {
@@ -279,7 +284,7 @@ fn serve(root: PathBuf, port: Option<u16>) -> Result<()> {
     }
     let runtime = tokio::runtime::Runtime::new()?;
     match port {
-        Some(port) => runtime.block_on(server::serve(root, port)),
+        Some(port) => runtime.block_on(server::serve(root, port, json)),
         None => runtime.block_on(mcp::serve(root)),
     }
 }
@@ -293,6 +298,60 @@ fn output(value: &impl Serialize, json: bool) -> Result<()> {
     }
     writeln!(out)?;
     Ok(())
+}
+
+fn totals(models: usize, projects: usize) -> String {
+    let plural = |count| if count == 1 { "" } else { "s" };
+    format!(
+        "{models} model{}, {projects} project{}",
+        plural(models),
+        plural(projects)
+    )
+}
+
+pub(crate) fn server_banner(library: &Library, addr: std::net::SocketAddr, json: bool) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let url = format!("http://{addr}/");
+    let models = library.models.len();
+    let projects = library
+        .models
+        .iter()
+        .flat_map(|m| &m.files)
+        .filter(|f| f.project())
+        .count();
+    if json {
+        return serde_json::json!({
+            "event": "ready", "version": version, "url": url, "root": library.root,
+            "indexed": library.indexed, "models": models, "projects": projects
+        })
+        .to_string();
+    }
+
+    let mode = if library.indexed {
+        format!(
+            "Indexed (auto-refresh every {}s)",
+            server::REFRESH_INTERVAL.as_secs()
+        )
+    } else {
+        "Read-only preview. Select \"Build index\" in the web app to edit.".into()
+    };
+    let bold = Style::new().bold();
+    let green = AnsiColor::Green.on_default();
+    let link = AnsiColor::Cyan.on_default().bold();
+    let root = &library.root;
+    let counts = totals(models, projects);
+    format!(
+        "
+  {bold}Forge3D v{version}{bold:#} is {green}ready{green:#}
+
+  Web UI    {link}{url}{link:#}
+  Library   {root}
+  Contents  {counts}
+  Mode      {mode}
+
+  Press {bold}Ctrl+C{bold:#} to stop.
+"
+    )
 }
 
 fn summary(library: &Library, json: bool) -> Result<()> {
@@ -312,14 +371,7 @@ fn summary(library: &Library, json: bool) -> Result<()> {
     for warning in &library.warnings {
         writeln!(out, "! {warning}")?;
     }
-    let plural = |count| if count == 1 { "" } else { "s" };
-    let models = library.models.len();
-    writeln!(
-        out,
-        "{models} model{}, {projects} project{}",
-        plural(models),
-        plural(projects)
-    )?;
+    writeln!(out, "{}", totals(library.models.len(), projects))?;
     Ok(())
 }
 
@@ -401,8 +453,8 @@ fn execute(cli: Cli) -> Result<()> {
     let root = resolve_root(cli.root)?;
     let json = cli.json;
     match command {
-        Command::Serve { port } => serve(root, Some(port)),
-        Command::Mcp => serve(root, None),
+        Command::Serve { port } => serve(root, Some(port), json),
+        Command::Mcp => serve(root, None, json),
         Command::Agent(AgentCommand::Init { dry_run, force }) => {
             let report = if dry_run {
                 agent::preview(&root, force)?

@@ -81,6 +81,25 @@ fn server_is_rejected_with_a_readable_suggestion_for_serve() {
 }
 
 #[test]
+fn serve_identifies_the_missing_library_before_announcing_readiness() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("Missing Library");
+    let args = ["--root", root.to_str().unwrap(), "serve", "--port", "0"];
+    let message = failure(temp.path(), &args);
+    assert!(message.contains(root.to_str().unwrap()), "{message}");
+    assert!(message.contains("does not exist") && message.contains("--root"));
+    assert!(!message.contains("http://"));
+    let mut json = args.to_vec();
+    json.push("--json");
+    let err = json_failure(temp.path(), &json, "NOT_FOUND");
+    assert_eq!(
+        message.trim(),
+        format!("error: {}", err["message"].as_str().unwrap())
+    );
+    assert!(!root.exists());
+}
+
+#[test]
 fn completions_work_without_a_library_or_valid_config() {
     let temp = tempdir().unwrap();
     let home = temp.path();

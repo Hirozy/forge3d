@@ -22,7 +22,7 @@ New-Item -ItemType Directory -Force "$env:USERPROFILE\Forge3D" | Out-Null
 .\forge3d.exe serve
 ```
 
-Open the [local gallery](http://127.0.0.1:7331/). The server listens only on the loopback address. If the port is in use, append `--port 0` to pick a free port and open the address printed in the terminal. Press `Ctrl+C` to stop the server.
+Open the **Web UI** address printed in the terminal. The default is [http://127.0.0.1:7331/](http://127.0.0.1:7331/). Forge3D listens only on the loopback address. If the port is in use, append `--port 0` to pick a free port. The startup summary shows the version, library folder, model and project counts, and whether the library is indexed. Press `Ctrl+C` to stop the server.
 
 **An unindexed library opens in preview mode.** Check the directory before selecting **Build index**. This creates `.forge3d/library.db` without moving originals or generating `model.yaml` files for every model. Forge3D automatically refreshes indexed libraries.
 
@@ -66,6 +66,8 @@ On your first visit, the web interface uses Simplified Chinese if Chinese is you
 CLI help, prompts, and errors are always in English. Model names, filenames, and paths retain their original text in both languages.
 
 By default the CLI prints errors and suggestions as plain text on stderr. For scripts, pass `--json` to receive errors as JSON on stderr, including argument errors. A failed command exits with a nonzero status.
+
+`forge3d serve` writes its startup summary to stderr and leaves stdout empty. For scripts, `forge3d serve --port 0 --json` emits a single JSON line when the server is ready. Read `url` from the `ready` event to get the actual address. The event also includes `version`, `root`, `indexed`, `models` and `projects`.
 
 ## Shell completion
 
