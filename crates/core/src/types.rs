@@ -175,7 +175,7 @@ pub struct ForkResult {
     pub zh_warnings: Vec<String>,
 }
 
-// English is the on-disk and CLI representation. Translate only the response
+// English is the on-disk and MCP representation. Translate only the response
 // owned by a request, leaving the shared library and the user's data alone.
 macro_rules! warning_methods {
     () => {
@@ -290,7 +290,6 @@ pub struct Patch {
 
 /// Clients choose an editor by name. Only local configuration can supply a path.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub enum Slicer {
     #[default]
@@ -326,16 +325,12 @@ pub struct ForkRequest {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "cli", derive(clap::Args))]
 #[serde(default)]
 pub struct SearchInput {
     /// Search by model number, name, author or tag.
-    #[cfg_attr(feature = "cli", arg(long, default_value = ""))]
     pub query: String,
-    #[cfg_attr(feature = "cli", arg(long, default_value = ""))]
     pub category: String,
     /// Only show favorites.
-    #[cfg_attr(feature = "cli", arg(long))]
     pub favorite: bool,
 }
 

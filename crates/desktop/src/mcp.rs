@@ -1,5 +1,4 @@
-//! Stdio MCP tools share the same filesystem operations as the CLI and desktop app.
-use crate::launch_result;
+//! Forge3D MCP tools run over stdio without starting a desktop window.
 use forge3d_core::{
     AppError, ForkRequest, Patch, SearchInput, Slicer, actions, details, filaments, scan, search,
 };
@@ -13,6 +12,17 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+
+fn launch_result(
+    root: &Path,
+    number: &str,
+    path: &str,
+    action: &str,
+    slicer: Slicer,
+) -> forge3d_core::Result<serde_json::Value> {
+    actions::launch(root, number, path, action, slicer)?;
+    Ok(serde_json::json!({"ok": true, "action": action, "number": number, "path": path}))
+}
 
 type ToolResult = Result<CallToolResult, ErrorData>;
 

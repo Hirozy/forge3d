@@ -1,9 +1,6 @@
-/forge3d
-/forge3d.exe
 /ui/node_modules/
 /ui/dist/
 .DS_Store
 /target/
 
 /crates/desktop/gen/
-/crates/desktop/binaries/

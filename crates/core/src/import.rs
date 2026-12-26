@@ -10,23 +10,23 @@ use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 fn import_source(dir: &Directory, path: &Path) -> Result<()> {
+    let invalid = || {
+        AppError::new(
+            "INVALID_PATH",
+            "Choose an original 3MF file.",
+            "请选择 3MF 原件",
+        )
+    };
+    let parent = path
+        .parent()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(invalid)?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| valid_component(name) && name.to_ascii_lowercase().ends_with(".3mf"))
-        .ok_or_else(|| {
-            AppError::new(
-                "INVALID_PATH",
-                "Choose an original 3MF file.",
-                "请选择 3MF 原件",
-            )
-        })?;
-    // CLI paths can be relative to the current directory. Re-open through
-    // the same checked path after copying to detect an external replacement.
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+        .ok_or_else(invalid)?;
+    // Recheck the same absolute picker path after copying to detect replacements.
     let open = || open_relative(parent, name);
     let mut src = open().map_err(|err| {
         if err.kind() == std::io::ErrorKind::InvalidInput {
@@ -242,6 +242,13 @@ mod tests {
         let (tmp, dir) = fixture();
         let source = dir.join(ORIGINAL);
         let content = fs::read(&source).unwrap();
+        let relative = source.strip_prefix(tmp.path()).unwrap().to_owned();
+        assert_eq!(
+            import_model(tmp.path(), "test", "", &[relative])
+                .unwrap_err()
+                .code,
+            "INVALID_PATH"
+        );
         for name in ["../escape", "part/sub", r"folder\name", ".hidden"] {
             let err =
                 import_model(tmp.path(), name, "", std::slice::from_ref(&source)).unwrap_err();

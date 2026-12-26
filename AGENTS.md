@@ -1,9 +1,10 @@
 # Developing Forge3D
 
-These instructions apply to the Forge3D source repository. The English guide
-installed in a user's model library by `forge3d agent init` lives in
-`crates/core/src/agent/instructions.md`. Edit that template when model management changes.
-Never run `agent init` against this checkout to update this file.
+These instructions apply to the Forge3D source repository. The desktop app's
+**Set up agents** dialog installs the English guide from
+`crates/core/src/agent/instructions.md` in the user's workspace. Edit that
+template when model management changes. Never run agent setup against this
+checkout to update this file.
 
 ## Protect the library
 
@@ -34,29 +35,34 @@ Never run `agent init` against this checkout to update this file.
 - Put shared behavior in `crates/core`. Start with `src/scan.rs` for discovery,
   `src/actions.rs` for edits, and `src/import.rs` or `src/uploads.rs` for
   incoming files. Keep OS-specific behavior in `src/platform/` and `src/lock/`.
-- Check core types, `crates/cli/src/{cli,mcp}.rs`, `crates/desktop/src/ipc.rs`
-  and `ui/src/desktop.ts` when a contract changes. Update affected schemas,
-  handlers, clients and tests. Preserve intentional differences in the README
-  interface table. Keep MCP stdout reserved for protocol messages.
+- Check core types, `crates/desktop/src/{ipc,mcp}.rs` and `ui/src/desktop.ts`
+  when a contract changes. Update affected schemas, handlers, clients and tests.
+  Preserve intentional differences in the README interface table. Keep MCP
+  stdout reserved for protocol messages and send startup errors to stderr.
 - Keep the desktop app local. Use Tauri IPC and the read-only media protocol.
   Do not introduce a network listener or expose arbitrary filesystem paths.
   Preserve index requirements for desktop edits. Agent setup works before
-  indexing and uses the bundled CLI, with no installation or PATH changes.
+  indexing and points to the running application's absolute path without
+  changing `PATH`. Start MCP without opening a window or activating an
+  existing desktop session.
   Bind confirmation to the preview revision, executable and force mode.
-  Preserve unrelated instructions and MCP servers even with `--force`.
-- Keep CLI help and output in English. Provide English and Simplified Chinese
-  desktop text in `ui/src/messages.ts` or `ui/src/dialogMessages.ts`. Localize
+  Preserve unrelated instructions and MCP servers even with **Force update**.
+- Provide English and Simplified Chinese desktop text in
+  `ui/src/messages.ts` or `ui/src/dialogMessages.ts`. Localize
   errors and warnings in Rust. Keep `README.md` and `README.zh-CN.md` in sync.
 
 ## Build and verify
 
-Use stable Rust, Node.js 22.12+ and npm. The standalone CLI builds with
-`cargo build -p forge3d --locked` without Node or Tauri. Run `npm --prefix ui ci`
-for desktop development. Rebuild after frontend changes. Keep generated
-bundles, binaries and local library data out of Git.
+Use stable Rust, Node.js 22.12+ and npm. Run `npm --prefix ui ci`, then
+`node ui/desktop.mjs build` for the release app or `node ui/desktop.mjs build debug`
+for a debug build. On macOS, `make build` and `make build debug` handle these
+steps. Use `make build release` to also package the macOS app, DMG and ZIP.
+Rebuild after frontend changes. Keep the executable under the Cargo
+target directory and keep generated bundles, binaries and local library data
+out of Git.
 
-- Add regression tests near the affected Rust module, in `crates/cli/tests/cli.rs`
-  for CLI behavior or in `ui/smoke.mjs` for desktop flows. Cover failed writes
+- Add regression tests near the affected Rust module, in `crates/desktop/tests/`
+  for process behavior or in `ui/smoke.mjs` for desktop flows. Cover failed writes
   and stale revisions when changing mutations. Stub external launches.
 - Run `make test` on macOS. Equivalent checks on both platforms are
   `cargo fmt --all -- --check`, `cargo test --workspace --locked` and

@@ -6,18 +6,18 @@ Forge3D 在 macOS 和 Windows 上管理本地 3MF 模型库。按封面、名称
 
 ## 安装与启动
 
-- **macOS** 打开 `.dmg`，将 `Forge3D.app` 拖入「应用程序」，再从那里启动。
+- **macOS** 打开 `.dmg` 或解压 `.zip`，将 `Forge3D.app` 拖入「应用程序」，再从那里启动。
 - **Windows** 运行 NSIS 安装程序（`.exe`），从「开始」菜单打开 Forge3D。
 
-再次启动时，Forge3D 会将已有窗口移到前台。桌面版内置命令行程序（CLI），可直接配置 Codex 和 Claude Code，无须另装 CLI 或修改 `PATH`。需要在终端操作时，也可以单独使用 `forge3d` 或 `forge3d.exe`。
+再次启动时，Forge3D 会将已有窗口移到前台。同一个应用也能在不打开窗口的情况下为 Codex 和 Claude Code 提供 MCP 服务。在「模型库设置」→「初始化 Agent」中即可配置两个客户端。
 
-如果出现「打开模型库」，点击「选择文件夹…」，选择直接包含编号模型目录的文件夹，或选择一个空文件夹开始建库。之后可在「模型库设置」中点击「更换模型库目录…」。Forge3D 将所选路径写入配置文件的 `root`，命令行也会沿用这一设置。切换模型库不会移动文件。
+如果出现「打开模型库」，点击「选择文件夹…」，选择直接包含编号模型目录的文件夹，或选择一个空文件夹开始建库。之后可在「模型库设置」中点击「更换模型库目录…」。Forge3D 将所选路径写入配置文件的 `root`。切换模型库不会移动文件。
 
 **未建索引的模型库会以只读预览模式打开。** 确认目录后再选择「建立索引」。此操作创建 `.forge3d/library.db`，不移动原件，也不批量生成 `model.yaml`。已有索引的库会自动刷新。
 
 ### 从 0.2.x 升级
 
-自 0.3.0 起，请直接启动桌面应用。`forge3d serve` 和 HTTP API 已移除，应用无须监听端口。原有配置、模型、耗材和 SQLite 索引可以继续使用。旧版保存在浏览器中的语言、布局和最近打开记录不会迁移。要让现有 Agent 使用内置 CLI，请在「初始化 Agent」中勾选「强制更新」，核对路径后再确认。
+自 0.3.0 起，请直接打开桌面应用。Forge3D 不再启动 Web 服务器或提供 HTTP API。原有配置、模型、耗材和 SQLite 索引可以继续使用。旧版保存在浏览器中的语言、布局和最近打开记录不会迁移。如果 Agent 仍指向旧程序，请在「初始化 Agent」中勾选「强制更新」，核对路径后再确认。
 
 ### 模型库与切片软件设置
 
@@ -27,7 +27,7 @@ Forge3D 在 macOS 和 Windows 上管理本地 3MF 模型库。按封面、名称
 | 配置文件（可选） | `~/.config/forge3d/config.yaml` | `%USERPROFILE%\.config\forge3d\config.yaml` |
 | 自动查找切片软件 | 由系统按应用名查找 | 先查注册表，再查常用安装目录 |
 
-模型库目录必须存在。桌面应用和 CLI 启动时优先采用 `--root` 指定的目录，其次是配置文件中的 `root`，最后是默认工作目录。命令行导入文件时，相对路径以执行命令时的目录为准。`forge3d mcp` 在解析库路径后会进入默认工作目录。如果目录不存在，则沿用启动目录。
+模型库目录必须存在。Forge3D 优先采用 `--root` 指定的目录，其次是配置文件中的 `root`，最后是默认工作目录。
 
 Forge3D 会分别查找两款切片软件。需要手动指定时，在 `config.yaml` 中填写对应的应用路径即可。以下是 macOS 配置示例，各项均可省略。
 
@@ -50,41 +50,31 @@ orca_slicer: 'D:\Apps\OrcaSlicer\orca-slicer.exe'
 
 使用 rustup 安装稳定版 Rust。macOS 需要 Xcode 命令行工具。Windows 使用 MSVC 版 Rust，并安装 Visual Studio 生成工具，勾选「使用 C++ 的桌面开发」和 Windows SDK。
 
-**单独构建 CLI** 只需在项目根目录运行 `cargo build --locked --release -p forge3d`。生成的 `forge3d` 或 `forge3d.exe` 位于 `target/release/`，构建过程无需 Node.js。
-
-**构建桌面版** 还需安装 Node.js 22.12 或更高版本及 npm。Windows 需要 WebView2，详见 [Tauri 环境要求](https://v2.tauri.app/start/prerequisites/)。在项目根目录运行以下命令。
+安装 Node.js 22.12 或更高版本及 npm。Windows 还需要 WebView2，详见 [Tauri 环境要求](https://v2.tauri.app/start/prerequisites/)。在项目根目录运行以下命令。
 
 ```sh
 npm --prefix ui ci
 node ui/desktop.mjs build
 ```
 
-`target/release/` 下会生成 `forge3d-desktop` 和 `forge3d`，在 Windows 上均带 `.exe` 扩展名。启动前者打开桌面窗口。请将两者放在同一目录，方便应用定位内置 CLI。
+在 macOS 上打开 `target/release/forge3d`，在 Windows 上打开 `target/release/forge3d.exe`。桌面界面和 MCP 服务共用这一个程序。运行 `node ui/desktop.mjs build debug` 可在 `target/debug/` 下生成 Debug 版。
 
-要生成安装包，在目标系统上运行 `node ui/desktop.mjs package`。输出位于 `target/release/bundle/`，macOS 生成 `.app` 和 `.dmg`，Windows 生成 NSIS 安装程序。macOS 上也可分别用 `make build`、`make desktop` 和 `make package` 构建 CLI、桌面版和安装包。
+在目标系统上运行 `node ui/desktop.mjs package`，安装包输出到 `target/release/bundle/`。Windows 生成 NSIS 安装程序。macOS 生成 `macos/Forge3D.app`，在 `dmg/` 中生成磁盘映像，并将完整应用打包为 `zip/Forge3D_<版本号>_<架构>.zip`。
+
+在 macOS 上，也可从项目根目录使用 Make。
+
+| 命令 | 结果 |
+| --- | --- |
+| `make build` 或 `make desktop` | 构建经过优化的可执行文件 `target/release/forge3d`。 |
+| `make build debug` | 构建带调试信息的可执行文件 `target/debug/forge3d`。 |
+| `make build release` 或 `make package` | 构建经过优化的可执行文件，并在 `target/release/bundle/` 中生成应用、DMG 和 ZIP。 |
+| `make clean` | 清空 Cargo 构建目录（包括安装包），删除 `ui/dist/` 和 `crates/desktop/gen/`，保留 `ui/node_modules/`。 |
+
+如果设置了 `CARGO_TARGET_DIR`，构建和清理都会使用该目录替代 `target/`。
 
 ## 界面语言
 
-首次启动时，系统首选语言为中文则显示简体中文，其他情况显示英文。可在右上角切换语言，桌面应用会记住选择。
-
-命令行的帮助、提示和错误信息始终使用英文。切换界面语言不会翻译模型名称、文件名或路径。
-
-默认情况下，CLI 将错误和建议以纯文本写入标准错误输出（stderr）。脚本可加上 `--json`，从 stderr 读取 JSON 格式的错误，包括参数解析错误。命令失败时返回非零退出码。
-
-## Shell 自动补全
-
-确保 `forge3d` 在 `PATH` 中，执行对应命令即可在当前终端启用 Tab 补全。要在每次启动时自动加载，将同一条命令加入对应的配置文件。
-
-| Shell | 启用命令 | 配置文件 |
-| --- | --- | --- |
-| Zsh | `source <(forge3d completion zsh)` | `~/.zshrc`，放在 `compinit` 之后 |
-| Bash | `source <(forge3d completion bash)` | `~/.bashrc` |
-| Fish | `forge3d completion fish \| source` | `~/.config/fish/config.fish` |
-| PowerShell | `forge3d completion powershell \| Out-String \| Invoke-Expression` | `$PROFILE` |
-
-如果 Zsh 提示找不到 `compdef`，请先运行 `autoload -Uz compinit && compinit`，再加载补全脚本。输入 `forge3d file fo` 后按 Tab，即可补全为 `forge3d file fork`。
-
-`forge3d completion <shell>`（也可用 `completions`）从 CLI 命令定义生成脚本，还支持 `elvish`。生成脚本无需模型库。如果将脚本保存到文件，升级 Forge3D 后请重新生成。
+首次启动时，系统首选语言为中文则显示简体中文，其他情况显示英文。可在右上角切换语言，桌面应用会记住选择。切换界面语言不会翻译模型名称、文件名或路径。
 
 ## 从原件开始编辑
 
@@ -154,30 +144,6 @@ Forge3D 逐个检查文件，将通过检查的原件复制到当前模型的 `o
 
 也可以让能读图并访问本地文件的 Agent 管理库存。例如「把订单里的两卷耗材入库，用我另外发的打印色卡作为示例图」。Agent 负责识别订单并调用库存工具，只有指定的示例图需要存入耗材库。
 
-## 用临时库试用命令行
-
-在 PowerShell 中，先用 `$demo = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))` 创建临时目录，跳过示例中的 `mktemp` 命令，并把 `./forge3d` 换成 `.\forge3d.exe`。
-
-在独立 CLI 所在的目录执行命令，将下方示例路径换成本机已有的 3MF 文件。首次导入会把原件复制到临时库中的 `001.样例/originals/`，下载目录中的原件保持不变。
-
-```sh
-demo=$(mktemp -d)
-./forge3d --root "$demo" model import --name 样例 "$HOME/Downloads/样例.3mf"
-./forge3d --root "$demo" library scan --dry-run --json
-./forge3d --root "$demo" model list --query 样例
-./forge3d --root "$demo" model get 001 --json
-```
-
-以下命令假设原件名为 `样例.3mf`。若文件名不同，用 `model get` 返回的 `files[].path` 替换 `--source` 的值。在同一终端创建副本，刷新索引，再查看更新后的文件列表。
-
-```sh
-./forge3d --root "$demo" file fork 001 --source "originals/样例.3mf" --target "working/配色试验.3mf"
-./forge3d --root "$demo" library scan
-./forge3d --root "$demo" model get 001 --json
-```
-
-CLI 和 MCP 可在桌面应用关闭时使用。即使桌面应用处于预览模式，显式调用导入、Fork 或更新命令也会写文件。`library scan --dry-run` 只预览，`library scan` 建立或刷新索引。运行 `./forge3d --help` 查看命令列表。要了解某条命令的选项，可在命令后加 `--help`，例如 `./forge3d model update --help`。
-
 ## 目录与备份
 
 库根目录下的模型目录名以至少三位数字和英文句点开头，例如 `034.暴风战斧`。编号保留前导零。
@@ -191,9 +157,9 @@ CLI 和 MCP 可在桌面应用关闭时使用。即使桌面应用处于预览�
 | `assets/` | 通过桌面应用添加的文件和其他受支持的附件 |
 | `model.yaml` | 保存模型信息、推荐文件、Fork 来源和工作文件备注 |
 
-在两个系统上，YAML、CLI 和 MCP 中的模型内路径都用正斜杠分隔，例如 `working/配色试验.3mf`。Windows 会跳过目录联接等重解析点，拒绝保留设备名和备用数据流。首次在 Windows 上编辑模型库时，程序会在库根目录创建隐藏文件 `.forge3d-write.lock`，用于协调多个进程的写入。退出后可保留该文件。
+在两个系统上，YAML 和 MCP 中的模型内路径都用正斜杠分隔，例如 `working/配色试验.3mf`。Windows 会跳过目录联接等重解析点，拒绝保留设备名和备用数据流。首次在 Windows 上编辑模型库时，程序会在库根目录创建隐藏文件 `.forge3d-write.lock`，用于协调多个进程的写入。退出后可保留该文件。
 
-备份时保留每个模型的完整目录，包括 `model.yaml`。Forge3D 从该文件读取模型名称和来源链接。未设置名称时，程序使用去掉编号前缀的目录名。运行 `library rebuild` 可重建 SQLite 索引。
+备份时保留每个模型的完整目录，包括 `model.yaml`。Forge3D 从该文件读取模型名称和来源链接。未设置名称时，程序使用去掉编号前缀的目录名。在「模型库设置」中选择「重建索引」即可重新生成 SQLite 索引。
 
 请完整备份工作目录下的 `Filaments/`。模型库位于 `~/Forge3D` 或 `~/Forge3D/Models` 时，耗材都存放在 `~/Forge3D/Filaments/`。其他模型库使用 `<模型库根目录>/Filaments/`。每款耗材首次入库时，Forge3D 会创建一个以 UUID v7 命名的目录。其中的 `filament.yaml` 保存产品信息和料卷列表，逐卷记录状态、购入价和最近一次实测重量。可选的示例图保存在同一目录。重建 SQLite 索引不会改动耗材目录。
 
@@ -211,16 +177,9 @@ Forge3D/
 
 ## 初始化 Codex 和 Claude Code
 
-打开「模型库设置」→「初始化 Agent」，核对工作目录、模型库、内置 CLI 的路径和待修改的文件。点击「确认初始化」后才会写入。
+打开「模型库设置」→「初始化 Agent」，核对工作目录、模型库、应用路径和待修改的文件。点击「确认初始化」后才会写入。
 
-Forge3D 会将内置 CLI 的绝对路径和当前库的 `--root` 参数写入两个客户端的配置。内置 CLI 与桌面程序位于同一目录。关闭桌面应用或切换到其他模型库后，Agent 仍可操作原来的库。
-
-也可通过独立 CLI 执行以下命令。此时配置记录的是执行命令的 CLI 路径。
-
-```sh
-./forge3d agent init --dry-run
-./forge3d agent init
-```
+Forge3D 会将当前应用的绝对路径和所选模型库写入两个客户端的配置。客户端会以 MCP 模式启动独立的 Forge3D 进程，通过 `--root` 指定模型库。关闭桌面窗口或切换到其他模型库后，Agent 仍可操作原来的库。
 
 在预览中显示的工作目录里启动新会话，按客户端提示确认目录信任和 MCP 授权。模型库位于 `~/Forge3D/Models` 时，从 `~/Forge3D` 启动 Agent。其他模型库直接使用模型库目录。初始化无须先建索引，也不会修改模型文件。
 
@@ -235,48 +194,43 @@ Forge3D 会将内置 CLI 的绝对路径和当前库的 `--root` 参数写入两
 
 重复初始化可以补齐缺失的文件。默认情况下，内容相同的文件保持不变，遇到操作说明或同名 MCP 服务配置冲突时会跳过对应文件。
 
-升级 Forge3D、移动程序或模型库后，可以在初始化窗口勾选「强制更新」，核对新路径，再点击「确认初始化」。命令行也支持先预览，再强制更新。
-
-```sh
-./forge3d agent init --force --dry-run
-./forge3d agent init --force
-```
+升级 Forge3D、移动程序或模型库后，可以在初始化窗口勾选「强制更新」，核对新路径，再点击「确认初始化」。
 
 强制更新会在原目录重写文件，即使内容相同也会写入。更新范围包括 `AGENTS.md` 中 `<!-- forge3d:begin -->` 和 `<!-- forge3d:end -->` 之间的说明，以及两份 MCP 配置中的整个 `forge3d` 条目。**这些位置的手动修改会被覆盖。** 请将个人说明写在标记之外。其他说明和 MCP 服务都会保留，`CLAUDE.md` 中缺少引用时才会补上。配置格式错误、标记不完整或重复、文件存在链接时仍会跳过。
 
 ## 手动配置 MCP
 
-如需手动配置，Codex 可通过标准输入输出启动 MCP 服务。将示例中的 `command` 换成可执行文件的绝对路径，再添加到本机 Codex 配置中。以下配置沿用本机的模型库设置。在 Windows 上可用单引号包裹路径，例如 `command = 'C:\Tools\forge3d.exe'`。
+手动配置 Codex 时，将示例中的 `command` 换成 Forge3D 应用可执行文件的绝对路径，将 `--root` 后面的路径换成模型库目录。Windows 上可用单引号包裹路径，例如 `command = 'C:\Apps\Forge3D\forge3d.exe'`。Codex 通过标准输入输出与 Forge3D 通信。
 
 ```toml
 [mcp_servers.forge3d]
 command = "/Applications/Forge3D.app/Contents/MacOS/forge3d"
-args = ["mcp"]
+args = ["--root", "/Users/alex/Forge3D/Models", "mcp"]
 ```
 
-## 桌面版、CLI 和 MCP 的功能
+## 桌面版与 MCP 的功能
 
-三者共用 Rust 核心和同一份本地数据。桌面版通过 Tauri 进程间通信调用 Rust。桌面版编辑模型或库存前须先建立索引。预览、初始化 Agent 和 CLI、MCP 操作无须预先建索引。
+桌面界面与 MCP 工具共用 Rust 核心和同一份本地数据。桌面界面通过 Tauri 进程间通信调用 Rust，编辑模型或库存前须先建立索引。预览和初始化 Agent 无须先建索引。未建索引时，MCP 工具也可以读写文件。
 
-| 用途 | 桌面版 | CLI 子命令 | MCP 工具 |
-| --- | --- | --- | --- |
-| 预览或初始化 Agent | 模型库设置 → 初始化 Agent | `agent init`，可加 `--dry-run` | — |
-| 扫描或预览 | 建立索引或刷新 | `library scan`，可加 `--dry-run` | `scan_library`，预览传 `dry_run: true` |
-| 重建索引 | 模型库设置 → 重建索引 | `library rebuild` | — |
-| 搜索、查看详情 | 模型库 | `model list`、`model get` | `search_models`、`get_model` |
-| 编辑信息、设置推荐文件 | 模型详情 | `model update`、`model prefer` | `update_model`、`set_preferred_file` |
-| 导入本机工程 | 导入模型 | `model import` | — |
-| 创建副本 | Fork | `file fork` | `fork_file` |
-| 设置或清空工作文件备注 | 工作文件详情 | `file notes` | `set_file_notes` |
-| 打开、定位 | 切片软件或文件管理器 | `file open`、`file reveal` | `open_file`、`reveal_file` |
-| 将工作文件移到废纸篓或回收站 | 删除工作文件 | — | — |
-| 向已有模型追加原件、添加或另存附件 | 模型详情 | — | — |
-| 预览模型图片、播放视频 | 模型详情 | — | — |
-| 查看或搜索耗材 | 耗材库 | — | `list_filaments` |
-| 入库、补货 | 耗材库 | — | `add_filaments` |
-| 更新单卷耗材或同款共享信息 | 耗材库 | — | `update_filament` |
-| 查看耗材示例图 | 耗材详情 | — | 以 `root` 为根目录读取 `images[]` 中的路径 |
-| 删除整款耗材或单卷 | 耗材库 | — | `delete_filament` |
+| 用途 | 桌面版 | MCP 工具 |
+| --- | --- | --- |
+| 预览或初始化 Agent | 模型库设置 → 初始化 Agent | — |
+| 扫描或预览 | 建立索引或刷新 | `scan_library`，预览传 `dry_run: true` |
+| 重建索引 | 模型库设置 → 重建索引 | — |
+| 搜索、查看详情 | 模型库 | `search_models`、`get_model` |
+| 编辑信息、设置推荐文件 | 模型详情 | `update_model`、`set_preferred_file` |
+| 导入本机工程 | 导入模型 | — |
+| 创建副本 | Fork | `fork_file` |
+| 设置或清空工作文件备注 | 工作文件详情 | `set_file_notes` |
+| 打开、定位 | 切片软件或文件管理器 | `open_file`、`reveal_file` |
+| 将工作文件移到废纸篓或回收站 | 删除工作文件 | — |
+| 向已有模型追加原件、添加或另存附件 | 模型详情 | — |
+| 预览模型图片、播放视频 | 模型详情 | — |
+| 查看或搜索耗材 | 耗材库 | `list_filaments` |
+| 入库、补货 | 耗材库 | `add_filaments` |
+| 更新单卷耗材或同款共享信息 | 耗材库 | `update_filament` |
+| 查看耗材示例图 | 耗材详情 | 以 `root` 为根目录读取 `images[]` 中的路径 |
+| 删除整款耗材或单卷 | 耗材库 | `delete_filament` |
 
 ### 通过 MCP 管理耗材
 
@@ -290,15 +244,13 @@ args = ["mcp"]
 
 调用 `delete_filament` 时传入 `revision` 和 `id`。使用数字料卷编号只删除单卷。使用耗材的 `product_id` 会删除该款全部料卷，包括被状态筛选隐藏的料卷。
 
-### 通过 CLI 和 MCP 修改模型
+### 通过 MCP 修改模型
 
 更新模型信息、文件备注或推荐文件时，传回详情中的 `revision`。遇到 `METADATA_CONFLICT` 时，重新读取详情并合并修改。
 
-通过 MCP 调用 `get_model`，按相对路径 `path` 找到工作文件。可选字段 `files[].notes` 记录这份副本的改动。调用 `set_file_notes` 时传入 `number`、`path`、`revision` 和 `notes`，将 `notes` 设为 `""` 即可清空。成功后返回更新后的模型和新版本号。顶层 `notes` 是整个模型的备注，由 `update_model` 更新。
+调用 `get_model`，按相对路径 `path` 找到工作文件。可选字段 `files[].notes` 记录这份副本的改动。调用 `set_file_notes` 时传入 `number`、`path`、`revision` 和 `notes`，将 `notes` 设为 `""` 即可清空。成功后返回更新后的模型和新版本号。顶层 `notes` 是整个模型的备注，由 `update_model` 更新。
 
-使用 CLI 时，先从 `forge3d model get 034 --json` 复制当前的 `revision`，再执行 `forge3d file notes 034 --path "working/配色试验.3mf" --revision "<revision>" --notes "手柄改为蓝色 PETG"`。
-
-要指定 OrcaSlicer，在 `file open` 或 `file fork --after open` 命令中加上 `--slicer orca`。例如，`forge3d file open 034 --path "working/配色试验.3mf" --slicer orca` 会打开已有副本。对应的 MCP 工具接受 `"slicer": "orca"` 或 `"slicer": "bambu"`，默认使用 Bambu Studio。
+要用 OrcaSlicer 打开工作副本，可在调用 `open_file` 时传入 `"slicer": "orca"`，或在调用 `fork_file` 时同时传入 `"after": "open"` 和 `"slicer": "orca"`。默认使用 Bambu Studio（`"slicer": "bambu"`）。
 
 Fork 使用模型内的相对路径 `source` 和 `target`。可选参数 `after` 默认为 `none`，也可传 `open` 或 `reveal`。收到 `TARGET_EXISTS` 时另选文件名。若结果中 `created` 为 `true`，副本已保存在返回的 `path`，打开失败时只需重试打开。
 
@@ -306,7 +258,7 @@ Fork 使用模型内的相对路径 `source` 和 `target`。可选参数 `after`
 
 ## 开发与验证
 
-共享逻辑位于 `crates/core/`，CLI 和 MCP 位于 `crates/cli/`，桌面应用位于 `crates/desktop/`，Vue 界面位于 `ui/`。修改界面后，请重新构建并启动桌面应用。
+共享逻辑位于 `crates/core/`，桌面应用和 MCP 服务位于 `crates/desktop/`，Vue 界面位于 `ui/`。修改界面后，请重新构建并启动桌面应用。
 
 在 macOS 运行 `make test` 和 `make smoke`。在两个系统上均可按前文步骤构建桌面版，然后运行以下 Rust 检查。
 

@@ -8,7 +8,7 @@
     library.models[0].number !== '034' ||
     !preview.executable.endsWith(navigator.userAgent.includes('Windows') ? 'forge3d.exe' : 'forge3d')
   )
-    throw Error('Unexpected library or agent CLI')
+    throw Error('Unexpected library or Forge3D executable')
   const setup = await call('agent_init', { force: false, revision: preview.revision })
   if (setup.executable !== preview.executable || !setup.files.some((f) => f.status === 'created'))
     throw Error('Agent setup failed')

@@ -1,7 +1,7 @@
 //! Exercise the real system webview and Tauri context in an isolated profile.
-//! The test runner supplies a new HOME/USERPROFILE, --root and the built CLI.
+//! The test runner supplies a new HOME/USERPROFILE, --root and the desktop executable.
+use forge3d::{builder, ipc::Session};
 use forge3d_core::config;
-use forge3d_desktop::{builder, ipc::Session};
 use std::{fs, path::PathBuf, thread, time::Duration};
 use tauri::{WebviewWindowBuilder, webview::PageLoadEvent};
 
@@ -9,7 +9,7 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     assert_eq!(args.next().unwrap(), "--root");
     let root = PathBuf::from(args.next().unwrap());
-    let cli = PathBuf::from(args.next().unwrap());
+    let executable = PathBuf::from(args.next().unwrap());
     let home = config::home().unwrap();
     assert_eq!(root, home.join("models"));
     assert!(
@@ -38,7 +38,7 @@ fn main() {
     let mut context = tauri::generate_context!();
     context.config_mut().identifier = "com.hirozy.forge3d.smoke".into();
     let config = context.config_mut().app.windows.remove(0);
-    let app = builder(Session::new(Ok(root), cli))
+    let app = builder(Session::new(Ok(root), executable))
         .on_page_load(|view, load| {
             if load.event() == PageLoadEvent::Finished {
                 view.eval(include_str!("native.js")).unwrap();

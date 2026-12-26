@@ -1,9 +1,8 @@
 [package]
-name = "forge3d-desktop"
+name = "forge3d"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-default-run = "forge3d-desktop"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -12,6 +11,8 @@ tauri-build = { version = "2", features = [] }
 forge3d-core = { path = "../core" }
 mime_guess = "2"
 open = "5"
+rmcp = { version = "0.8", features = ["server", "transport-io", "macros"] }
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_urlencoded = "0.7"
@@ -19,6 +20,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 
@@ -27,4 +29,6 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 tempfile = "3"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }

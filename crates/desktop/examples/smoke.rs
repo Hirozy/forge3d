@@ -1,9 +1,9 @@
 //! Development-only stdio harness for Playwright. Not linked into the app.
-use forge3d_core::{Result, config};
-use forge3d_desktop::{
+use forge3d::{
     ipc::{Host, Picker, Session},
     media,
 };
+use forge3d_core::{Result, config};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead},
@@ -76,7 +76,7 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     assert_eq!(args.next().unwrap(), "--root");
     let root = PathBuf::from(args.next().unwrap());
-    let cli = PathBuf::from(args.next().unwrap());
+    let executable = PathBuf::from(args.next().unwrap());
     let home = config::home().unwrap();
     assert_eq!(root, home.join("models"));
     assert!(
@@ -90,7 +90,7 @@ fn main() {
         files: vec![],
         home,
     };
-    let mut state = Session::new(Ok(root), cli);
+    let mut state = Session::new(Ok(root), executable);
     for line in io::stdin().lock().lines() {
         let input: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let output = match handle(&mut state, &mut host, input) {

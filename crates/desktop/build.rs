@@ -1,7 +1,6 @@
 use std::{env, path::Path, process::Command};
 
 fn main() {
-    // Build only the desktop package with Node. Cargo handles core/CLI alone.
     let ui = Path::new("../../ui");
     for input in [
         "src",

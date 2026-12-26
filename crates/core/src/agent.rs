@@ -55,7 +55,7 @@ fn instructions(text: &str, force: bool) -> Option<String> {
         return Some(append(text, GUIDE));
     };
     // Only one complete, unambiguous section belongs to Forge3D. Never
-    // guess where personal instructions end, even with --force.
+    // guess where personal instructions end, even during a forced update.
     let (end, _) = markers.next()?;
     if markers.next().is_some()
         || !text[start..].starts_with(BEGIN)
@@ -164,8 +164,8 @@ fn plan(
     if !executable.is_absolute() {
         return Err(AppError::new(
             "INVALID_PATH",
-            "Agent setup requires an absolute path to the Forge3D CLI.",
-            "初始化 Agent 需要 Forge3D CLI 的绝对路径。",
+            "Agent setup requires an absolute path to the Forge3D app.",
+            "初始化 Agent 需要 Forge3D 应用的绝对路径。",
         ));
     }
     let exe = executable.to_str().ok_or_else(invalid)?;
@@ -230,19 +230,18 @@ fn location(root: &Path) -> Result<PathBuf> {
     Ok(folder)
 }
 
-/// The host chooses the executable. A desktop preview must reference the
-/// bundled CLI, while the standalone command uses its own executable.
+/// The desktop app supplies its own executable to launch the MCP server.
 pub fn preview(root: &Path, force: bool, executable: &Path) -> Result<Report> {
     let folder = location(root)?;
     plan(&open_root(&folder)?, folder, root, force, executable)
 }
 
-/// The revision binds the selected CLI, force mode, library and on-disk files.
-pub fn init(root: &Path, revision: Option<&str>, force: bool, executable: &Path) -> Result<Report> {
+/// The revision binds the executable, force mode, library and on-disk files.
+pub fn init(root: &Path, revision: &str, force: bool, executable: &Path) -> Result<Report> {
     let folder = location(root)?;
     let dir = lock_library(&folder)?;
     let mut report = plan(&dir, folder, root, force, executable)?;
-    if revision.is_some_and(|value| value != report.revision) {
+    if revision != report.revision {
         return Err(conflict());
     }
     for change in &mut report.files {
@@ -280,26 +279,30 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn setup_confirms_the_exact_cli_force_mode_and_workspace_files() {
+    fn setup_confirms_the_exact_executable_force_mode_and_workspace_files() {
         let temp = tempdir().unwrap();
         let root = temp.path();
-        let cli = root.join("Forge3D Desktop").join("forge3d");
-        let other = root.join("different-cli");
+        let app = root.join("Forge3D Desktop").join("forge3d");
+        let other = root.join("different-app");
         assert!(preview(root, false, Path::new("forge3d")).is_err());
-        let plan = preview(root, false, &cli).unwrap();
+        let plan = preview(root, false, &app).unwrap();
+        assert_eq!(
+            init(root, "", false, &app).err().unwrap().code,
+            "AGENT_CONFLICT"
+        );
         let confirm = |force, executable: &Path| {
-            init(root, Some(&plan.revision), force, executable)
+            init(root, &plan.revision, force, executable)
                 .err()
                 .unwrap()
                 .code
         };
         assert_eq!(confirm(false, &other), "AGENT_CONFLICT");
-        assert_eq!(confirm(true, &cli), "AGENT_CONFLICT");
+        assert_eq!(confirm(true, &app), "AGENT_CONFLICT");
         fs::write(root.join("AGENTS.md"), "Keep this text.").unwrap();
-        assert_eq!(confirm(false, &cli), "AGENT_CONFLICT");
+        assert_eq!(confirm(false, &app), "AGENT_CONFLICT");
         assert!(!root.join(".mcp.json").exists());
-        let forced = preview(root, true, &cli).unwrap();
-        init(root, Some(&forced.revision), true, &cli).unwrap();
+        let forced = preview(root, true, &app).unwrap();
+        init(root, &forced.revision, true, &app).unwrap();
         assert!(
             fs::read_to_string(root.join("AGENTS.md"))
                 .unwrap()
@@ -309,7 +312,7 @@ mod tests {
             serde_json::from_slice(&fs::read(root.join(".mcp.json")).unwrap()).unwrap();
         assert_eq!(
             claude["mcpServers"]["forge3d"]["command"],
-            cli.to_str().unwrap()
+            app.to_str().unwrap()
         );
         let codex = fs::read_to_string(root.join(CODEX))
             .unwrap()
@@ -317,10 +320,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             codex["mcp_servers"]["forge3d"]["command"].as_str(),
-            cli.to_str()
+            app.to_str()
         );
         assert_eq!(
-            preview(root, false, &cli)
+            preview(root, false, &app)
                 .unwrap()
                 .files
                 .iter()
@@ -377,7 +380,7 @@ mod tests {
                 .unwrap()
                 .contains("private-setting")
         );
-        let result = init(root, Some(&first.revision), false, &exe).unwrap();
+        let result = init(root, &first.revision, false, &exe).unwrap();
         assert_eq!(
             result.files.iter().map(|f| f.status).collect::<Vec<_>>(),
             ["updated", "unchanged", "updated", "conflict"]
@@ -411,7 +414,8 @@ mod tests {
             fs::read_to_string(root.join(".mcp.json")).unwrap(),
             existing
         );
-        let next = init(root, None, false, &exe).unwrap();
+        let next = preview(root, false, &exe).unwrap();
+        let next = init(root, &next.revision, false, &exe).unwrap();
         assert_eq!(next.files[0].status, "unchanged");
         assert_eq!(fs::read_to_string(root.join("AGENTS.md")).unwrap(), guide);
     }
@@ -434,8 +438,10 @@ mod tests {
             fs::write(root.join(".codex"), b"file").unwrap();
             fs::hard_link(&original, root.join(".mcp.json")).unwrap();
         }
+        let exe = std::env::current_exe().unwrap();
         for force in [false, true] {
-            let report = init(root, None, force, &std::env::current_exe().unwrap()).unwrap();
+            let plan = preview(root, force, &exe).unwrap();
+            let report = init(root, &plan.revision, force, &exe).unwrap();
             assert!(report.files.iter().all(|f| f.status == "conflict"));
         }
         assert_eq!(fs::read(original).unwrap(), b"test");

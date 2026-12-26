@@ -6,18 +6,18 @@ Forge3D manages a local library of 3MF models on macOS and Windows. Find a model
 
 ## Install and run
 
-- **macOS** — Open the `.dmg`, drag `Forge3D.app` into Applications and launch it from there.
+- **macOS** — Open the `.dmg` or extract the `.zip`, drag `Forge3D.app` into Applications and launch it from there.
 - **Windows** — Run the NSIS installer (`.exe`) and open Forge3D from the Start menu.
 
-Launching Forge3D again brings the existing window to the front. The app includes a command-line executable (CLI) for Codex and Claude Code. Agent setup needs no separate CLI installation or `PATH` changes. For terminal use you can also run the standalone `forge3d` or `forge3d.exe`.
+Launching Forge3D again brings the existing window to the front. The same app can serve Codex and Claude Code over MCP without opening a window. Configure both clients in **Library settings → Set up agents**.
 
-If you see **Open a model library**, click **Choose folder…**. Select the folder directly containing your numbered model directories, or an empty folder to start a new library. To switch later, open **Library settings → Change library folder…**. Forge3D saves the selected path as `root` in the configuration file, which the CLI also reads. Switching libraries leaves files in place.
+If you see **Open a model library**, click **Choose folder…**. Select the folder directly containing your numbered model directories, or an empty folder to start a new library. To switch later, open **Library settings → Change library folder…**. Forge3D saves the selected path as `root` in the configuration file. Switching libraries leaves files in place.
 
 **An unindexed library opens in read-only preview mode.** Check the directory before selecting **Build index**. This creates `.forge3d/library.db` without moving originals or generating `model.yaml` files for every model. Forge3D automatically refreshes indexed libraries.
 
 ### Upgrading from 0.2.x
 
-Starting with 0.3.0, launch the desktop app directly. Forge3D no longer provides `forge3d serve` or an HTTP API. The app opens no listening port. Your configuration, models, filament inventory and SQLite index carry over. Language, layout and recent history saved in your browser do not transfer to the app. To switch existing agent configurations to the bundled CLI, select **Force update** in **Set up agents** and review the paths before applying.
+Starting with 0.3.0, open the desktop app directly. Forge3D no longer starts a web server or exposes an HTTP API. Your configuration, models, filament inventory and SQLite index carry over. Language, layout and recent history saved in your browser do not transfer to the app. If an agent still points to an older executable, select **Force update** in **Set up agents** and review the paths before applying.
 
 ### Library and slicer settings
 
@@ -27,7 +27,7 @@ Starting with 0.3.0, launch the desktop app directly. Forge3D no longer provides
 | Optional configuration | `~/.config/forge3d/config.yaml` | `%USERPROFILE%\.config\forge3d\config.yaml` |
 | Default editor lookup | Launch Services by app name | Registry, then standard installation folders |
 
-The library folder must exist. At startup the app and CLI use `--root` first, then `root` in the configuration file, then the default workspace. Relative CLI import paths start in the directory where you run the command. After resolving the library path, `forge3d mcp` enters the default workspace if it exists.
+The library folder must exist. Forge3D uses the folder specified by `--root` first, then `root` in the configuration file, then the default workspace.
 
 Forge3D looks up each slicer separately. To override automatic lookup, set the path to that application in `config.yaml`. All fields are optional. For example, on macOS you can use the following settings.
 
@@ -50,41 +50,31 @@ On either platform, `~` refers to the user's home directory. An explicit path ta
 
 Install stable Rust with rustup. On macOS, install the Xcode Command Line Tools. On Windows, use the MSVC Rust toolchain and install Visual Studio Build Tools with the **Desktop development with C++** workload and a Windows SDK.
 
-**Standalone CLI** — Run `cargo build --locked --release -p forge3d` from the project root. The resulting `forge3d` or `forge3d.exe` is in `target/release/`. This build needs no Node.js.
-
-**Desktop app** — Also install Node.js 22.12 or later and npm. Windows needs WebView2. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Run these commands from the project root.
+Install Node.js 22.12 or later and npm. Windows also needs WebView2. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Run these commands from the project root.
 
 ```sh
 npm --prefix ui ci
 node ui/desktop.mjs build
 ```
 
-The build places `forge3d-desktop` and `forge3d` in `target/release/`, both with an `.exe` extension on Windows. Launch `forge3d-desktop` to open the app. Keep the executables together so agent setup can locate the bundled CLI.
+Open `target/release/forge3d` on macOS or `target/release/forge3d.exe` on Windows. The same executable handles the desktop interface and MCP. For a debug build in `target/debug/`, run `node ui/desktop.mjs build debug`.
 
-Run `node ui/desktop.mjs package` on the target platform to create a macOS `.app` and `.dmg` or a Windows NSIS installer in `target/release/bundle/`. On macOS, the equivalent Make targets are `make build` for the CLI, `make desktop` for the app and `make package` for distribution.
+Run `node ui/desktop.mjs package` on the target platform. Packages go in `target/release/bundle/`. Windows builds an NSIS installer. macOS builds `macos/Forge3D.app`, a disk image in `dmg/` and a ZIP archive of the complete app at `zip/Forge3D_<version>_<arch>.zip`.
+
+On macOS, you can use Make from the project root.
+
+| Command | Result |
+| --- | --- |
+| `make build` or `make desktop` | Build the optimized executable at `target/release/forge3d`. |
+| `make build debug` | Build the executable with debug information at `target/debug/forge3d`. |
+| `make build release` or `make package` | Build the optimized executable and package the app, DMG and ZIP in `target/release/bundle/`. |
+| `make clean` | Clear the Cargo target directory (including installers), `ui/dist/` and `crates/desktop/gen/`. Keep `ui/node_modules/`. |
+
+If you set `CARGO_TARGET_DIR`, builds and cleanup use that directory in place of `target/`.
 
 ## Language
 
-On first launch, the app uses Simplified Chinese if the system's preferred language is Chinese. Otherwise it uses English. Switch languages in the upper-right corner. The app remembers your choice.
-
-CLI help, prompts, and errors are always in English. Model names, filenames, and paths retain their original text in both languages.
-
-By default the CLI prints errors and suggestions as plain text on stderr. For scripts, pass `--json` to receive errors as JSON on stderr, including argument errors. A failed command exits with a nonzero status.
-
-## Shell completion
-
-With `forge3d` on your `PATH`, run the line for your shell to enable Tab completion in the current session. To load it on startup, add the same line to the indicated file.
-
-| Shell | Command | Startup file |
-| --- | --- | --- |
-| Zsh | `source <(forge3d completion zsh)` | `~/.zshrc`, after `compinit` |
-| Bash | `source <(forge3d completion bash)` | `~/.bashrc` |
-| Fish | `forge3d completion fish \| source` | `~/.config/fish/config.fish` |
-| PowerShell | `forge3d completion powershell \| Out-String \| Invoke-Expression` | `$PROFILE` |
-
-If Zsh reports that `compdef` is missing, run `autoload -Uz compinit && compinit` before sourcing the script. Try typing `forge3d file fo` and pressing Tab to complete `fork`.
-
-`forge3d completion <shell>` (also `completions`) prints a script generated from the CLI definitions. It also supports `elvish`. Generation works without a model library. If you save the script to a file, regenerate it after upgrading Forge3D.
+On first launch, the app uses Simplified Chinese if the system's preferred language is Chinese. Otherwise it uses English. Switch languages in the upper-right corner. The app remembers your choice. Model names, filenames and paths retain their original text in both languages.
 
 ## Edit a working copy
 
@@ -154,30 +144,6 @@ Use the trash icon on a spool row to delete just that spool. To delete an entire
 
 You can also ask an agent with image and local file access to manage stock. For example, "Add the two spools from this receipt. Use the separate photo of my test print as the sample image." The agent reads the receipt and calls the inventory tools. Only the image you choose for the product needs to be saved with the inventory.
 
-## Try the CLI with a temporary library
-
-In PowerShell, create the temporary directory with `$demo = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))` and skip the `mktemp` line. Use `.\forge3d.exe` in place of `./forge3d`.
-
-Run these commands from the directory containing the standalone CLI. Replace the download path below with an existing 3MF file. The first import copies it into `001.Sample/originals/` in the temporary library. The file in Downloads stays intact.
-
-```sh
-demo=$(mktemp -d)
-./forge3d --root "$demo" model import --name Sample "$HOME/Downloads/Sample.3mf"
-./forge3d --root "$demo" library scan --dry-run --json
-./forge3d --root "$demo" model list --query Sample
-./forge3d --root "$demo" model get 001 --json
-```
-
-These commands assume the original is named `Sample.3mf`. If yours has a different name, use the `files[].path` value returned by `model get` for `--source`. Run the following commands in the same terminal to create a copy, refresh the index and inspect the updated file list.
-
-```sh
-./forge3d --root "$demo" file fork 001 --source "originals/Sample.3mf" --target "working/Color test.3mf"
-./forge3d --root "$demo" library scan
-./forge3d --root "$demo" model get 001 --json
-```
-
-The CLI and MCP server work while the desktop app is closed. Explicit import, fork and update commands can write files even when the app is in preview mode. Use `library scan --dry-run` to preview a scan or `library scan` to build or refresh the index. Run `./forge3d --help` to list commands and `./forge3d model update --help` for options on a particular command.
-
 ## Library layout and backups
 
 Each model occupies a directory directly under the library root. Its name starts with at least three digits and a period, as in `034.Stormbreaker`. Keep leading zeros when referring to a model by number.
@@ -191,9 +157,9 @@ Each model occupies a directory directly under the library root. Its name starts
 | `assets/` | Files added from the app and other supported attachments |
 | `model.yaml` | Model metadata, the preferred file, fork origins, and working file notes |
 
-Use forward slashes for paths inside a model, such as `working/Color test.3mf`, in YAML, the CLI and MCP on both platforms. Windows skips reparse points such as junctions and rejects reserved names and alternate data streams. The first Windows edit creates a hidden `.forge3d-write.lock` file at the library root. It can stay there after the program exits.
+Use forward slashes for paths inside a model, such as `working/Color test.3mf`, in YAML and MCP on both platforms. Windows skips reparse points such as junctions and rejects reserved names and alternate data streams. The first Windows edit creates a hidden `.forge3d-write.lock` file at the library root. It can stay there after the program exits.
 
-Back up each model directory, including its `model.yaml`. Forge3D reads the model name and source URL from this file. If the name is missing, it uses the directory name without the numeric prefix. Run `library rebuild` to regenerate the SQLite index.
+Back up each model directory, including its `model.yaml`. Forge3D reads the model name and source URL from this file. If the name is missing, it uses the directory name without the numeric prefix. To regenerate the SQLite index, select **Library settings → Rebuild index**.
 
 Back up the entire `Filaments/` folder in the workspace. For both `~/Forge3D` and `~/Forge3D/Models`, this is `~/Forge3D/Filaments/`. Other libraries use `<library root>/Filaments/`. Forge3D creates a UUID v7 directory per product on first use. Its `filament.yaml` holds the product details and a list of spools with individual status, price and last weighing. Sample images live alongside it. Rebuilding the SQLite index leaves this folder intact.
 
@@ -211,16 +177,9 @@ If you have an older `filaments.yaml` and no `Filaments/` folder, the first succ
 
 ## Set up Codex and Claude Code
 
-Open **Library settings → Set up agents**. Check the workspace, model library, **Bundled CLI** path and proposed file changes. Choose **Apply changes** to write the setup files.
+Open **Library settings → Set up agents**. Check the workspace, model library, application path and proposed file changes. Choose **Apply changes** to write the setup files.
 
-Forge3D configures both clients with the absolute path to the CLI next to the desktop executable and passes the selected library as `--root`. Agents can keep working on that library even after you quit the app or switch libraries.
-
-You can also run setup with a standalone CLI. In that case the configurations point to the CLI that ran these commands.
-
-```sh
-./forge3d agent init --dry-run
-./forge3d agent init
-```
+Forge3D saves the absolute path to the running application and the selected library in both clients’ configurations. Each client starts its own copy of Forge3D in MCP mode, passing the library as `--root`. Agents can keep working on that library even after you close the window or switch libraries.
 
 Start a new agent session in the displayed workspace and review any prompts to trust the directory or approve MCP. For a library at `~/Forge3D/Models`, start in `~/Forge3D`. Other libraries use the library directory itself. Setup works before indexing and leaves model files untouched.
 
@@ -235,48 +194,43 @@ An agent with local file access can inspect a 3MF directly. For edits, the guide
 
 Repeat setup to restore missing files. By default, matching files stay unchanged and Forge3D skips conflicting instructions or server settings.
 
-After upgrading Forge3D or moving the executable or library, select **Force update** in the setup dialog. Check the new paths and choose **Apply changes**. The CLI supports the same operation.
-
-```sh
-./forge3d agent init --force --dry-run
-./forge3d agent init --force
-```
+After upgrading Forge3D or moving the executable or library, select **Force update** in the setup dialog. Check the new paths and choose **Apply changes**.
 
 Force mode rewrites the workspace files in place, even when they already match. It replaces the section between `<!-- forge3d:begin -->` and `<!-- forge3d:end -->` in `AGENTS.md` and the entire `forge3d` entry in both MCP configurations. **Custom edits inside those sections are lost.** Keep personal instructions outside the markers. Other servers and instructions are preserved. The `CLAUDE.md` import is added only if missing. Invalid configurations, ambiguous markers and linked files are still skipped.
 
 ## Configure MCP manually
 
-For manual setup, Codex can launch the MCP server over standard input and output. Replace `command` with the absolute path to your binary and add this entry to your local Codex configuration. It uses your existing library settings. On Windows use a TOML literal string such as `command = 'C:\Tools\forge3d.exe'`.
+For manual setup in Codex, set `command` to the absolute path of the Forge3D application executable and `--root` to the library folder. On Windows, use a TOML literal string for each path, such as `command = 'C:\Apps\Forge3D\forge3d.exe'`. Codex communicates with Forge3D over standard input and output.
 
 ```toml
 [mcp_servers.forge3d]
 command = "/Applications/Forge3D.app/Contents/MacOS/forge3d"
-args = ["mcp"]
+args = ["--root", "/Users/alex/Forge3D/Models", "mcp"]
 ```
 
-## Desktop, CLI and MCP capabilities
+## Desktop and MCP capabilities
 
-All three use the same Rust core and local data. The desktop app calls Rust through Tauri IPC. Build the index before editing models or inventory in the app. Preview, agent setup, CLI commands and MCP tools work without a pre-existing index.
+The desktop interface and MCP tools share the same Rust core and local data. The desktop interface uses Tauri IPC and requires an index to edit models or inventory. Preview and agent setup work before indexing. MCP tools can also read and write files without an index.
 
-| Action | Desktop | CLI subcommand | MCP tool |
-| --- | --- | --- | --- |
-| Preview or apply agent setup | Library settings → Set up agents | `agent init`, optionally `--dry-run` | — |
-| Scan or preview | Build index or refresh | `library scan`, optionally `--dry-run` | `scan_library` with `dry_run: true` for preview |
-| Rebuild the index | Library settings → Rebuild index | `library rebuild` | — |
-| Search or get details | Library | `model list`, `model get` | `search_models`, `get_model` |
-| Edit metadata or set a preferred file | Model details | `model update`, `model prefer` | `update_model`, `set_preferred_file` |
-| Import local projects | Import model | `model import` | — |
-| Fork a project | Fork | `file fork` | `fork_file` |
-| Set or clear working file notes | Working file details | `file notes` | `set_file_notes` |
-| Open or reveal a file | Slicer or file manager | `file open`, `file reveal` | `open_file`, `reveal_file` |
-| Move a working file to the system trash | Delete working file | — | — |
-| Add originals, attach files or save a copy of an attachment | Model details | — | — |
-| Preview images or play videos | Model details | — | — |
-| List or search filament products | Filaments | — | `list_filaments` |
-| Add or restock spools | Filaments | — | `add_filaments` |
-| Update a spool or its shared product details | Filaments | — | `update_filament` |
-| View a sample image | Filament details | — | Read a path from `images[]` relative to `root` |
-| Delete a product or spool | Filaments | — | `delete_filament` |
+| Action | Desktop | MCP tool |
+| --- | --- | --- |
+| Preview or apply agent setup | Library settings → Set up agents | — |
+| Scan or preview | Build index or refresh | `scan_library` with `dry_run: true` for preview |
+| Rebuild the index | Library settings → Rebuild index | — |
+| Search or get details | Library | `search_models`, `get_model` |
+| Edit metadata or set a preferred file | Model details | `update_model`, `set_preferred_file` |
+| Import local projects | Import model | — |
+| Fork a project | Fork | `fork_file` |
+| Set or clear working file notes | Working file details | `set_file_notes` |
+| Open or reveal a file | Slicer or file manager | `open_file`, `reveal_file` |
+| Move a working file to the system trash | Delete working file | — |
+| Add originals, attach files or save a copy of an attachment | Model details | — |
+| Preview images or play videos | Model details | — |
+| List or search filament products | Filaments | `list_filaments` |
+| Add or restock spools | Filaments | `add_filaments` |
+| Update a spool or its shared product details | Filaments | `update_filament` |
+| View a sample image | Filament details | Read a path from `images[]` relative to `root` |
+| Delete a product or spool | Filaments | `delete_filament` |
 
 ### Manage filament through MCP
 
@@ -290,15 +244,13 @@ To append photos, pass `image_paths` to `add_filaments` or `update_filament`. Us
 
 For `delete_filament`, pass `revision` and `id`. A numeric spool ID removes one spool. A product ID removes all its spools, including those omitted by a status filter.
 
-### Edit models through the CLI and MCP
+### Edit models through MCP
 
 To update metadata, file notes, or the preferred file, include the `revision` returned by the model details request. If you receive `METADATA_CONFLICT`, reload the details and merge your changes.
 
-For MCP, call `get_model` and find the working file by its relative `path`. Its optional `files[].notes` field describes the changes to that copy. Call `set_file_notes` with `number`, `path`, `revision`, and `notes`. Pass `""` to clear the notes. The response contains the updated model and revision. The top-level `notes` field belongs to the whole model and is edited with `update_model`.
+Call `get_model` and find the working file by its relative `path`. Its optional `files[].notes` field describes the changes to that copy. Call `set_file_notes` with `number`, `path`, `revision`, and `notes`. Pass `""` to clear the notes. The response contains the updated model and revision. The top-level `notes` field belongs to the whole model and is edited with `update_model`.
 
-For the CLI, copy the current revision from `forge3d model get 034 --json` and use `forge3d file notes 034 --path "working/Color test.3mf" --revision "<revision>" --notes "Changed the handle to blue PETG"`.
-
-To select OrcaSlicer, use `--slicer orca` with `file open` or `file fork --after open`. For example, `forge3d file open 034 --path "working/Color test.3mf" --slicer orca` opens an existing copy. The corresponding MCP tools accept `"slicer": "orca"` or `"slicer": "bambu"` (default).
+To open a working copy in OrcaSlicer, pass `"slicer": "orca"` to `open_file` or to `fork_file` with `"after": "open"`. The default is Bambu Studio (`"slicer": "bambu"`).
 
 For a fork, supply `source` and `target` paths relative to the model directory. The optional `after` parameter defaults to `none` and also accepts `open` or `reveal`. Choose another filename if you receive `TARGET_EXISTS`. When `created` is `true`, the copy already exists at the returned `path`. If the application failed to open, retry only the open action.
 
@@ -306,7 +258,7 @@ Omitting `path` when opening a project selects the preferred working copy. If it
 
 ## Development and testing
 
-Shared operations live in `crates/core/`, CLI and MCP in `crates/cli/`, the desktop shell in `crates/desktop/` and the Vue interface in `ui/`. Rebuild and relaunch the app after interface changes.
+Shared operations live in `crates/core/`, the desktop app and MCP server in `crates/desktop/`, and the Vue interface in `ui/`. Rebuild and relaunch the app after interface changes.
 
 On macOS run `make test` and `make smoke`. On either platform, build the desktop app as described above before running these Rust checks.
 

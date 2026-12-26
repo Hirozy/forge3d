@@ -1,14 +1,33 @@
-.PHONY: build desktop package test smoke ui
+.PHONY: build desktop release debug clean package test smoke ui
 
 CARGO ?= cargo
 CARGO_TARGET_DIR ?= target
 
-build:
-	$(CARGO) build --release --locked -p forge3d --target-dir "$(CARGO_TARGET_DIR)"
-	install -m 755 "$(CARGO_TARGET_DIR)/release/forge3d" ./forge3d
+# Cargo profiles and the smoke tests share ui/dist. Finish each Make goal
+# before another can regenerate or clean those assets.
+.NOTPARALLEL:
 
-desktop: ui/node_modules/.package-lock.json
-	node ui/desktop.mjs build
+# Make parses "build debug" as two goals. An explicit profile handles the
+# entire build, so skip the default release executable in that case.
+profile := $(sort $(filter debug release,$(MAKECMDGOALS)))
+ifneq ($(word 2,$(profile)),)
+$(error Choose either debug or release)
+endif
+
+ifeq ($(profile),)
+build: desktop
+else
+build: ; @:
+endif
+
+desktop debug: ui/node_modules/.package-lock.json
+	node ui/desktop.mjs build $(if $(filter debug,$@),debug,release)
+
+release: package
+
+clean:
+	$(CARGO) clean --target-dir "$(CARGO_TARGET_DIR)"
+	$(RM) -r ui/dist crates/desktop/gen
 
 package: ui/node_modules/.package-lock.json
 	node ui/desktop.mjs package

@@ -735,6 +735,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn explicit_clears_preserve_unrelated_model_and_file_metadata() {
+        let (tmp, _dir) = fixture();
+        let root = tmp.path();
+        let path = "working/副本.3mf";
+        fork(root, "034", request(path)).unwrap();
+        let revision = details(root, "034").unwrap().revision;
+        let model = update(
+            root,
+            "034",
+            Patch {
+                revision,
+                name: Some("别名".into()),
+                preferred: Some(path.into()),
+                favorite: Some(true),
+                tags: Some(vec!["PLA".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(model.preferred, path);
+        assert!(model.favorite);
+        assert_eq!(model.tags, ["PLA"]);
+        let cleared = update(
+            root,
+            "034",
+            Patch {
+                revision: model.revision,
+                preferred: Some(String::new()),
+                favorite: Some(false),
+                tags: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(cleared.preferred.is_empty() && !cleared.favorite && cleared.tags.is_empty());
+        assert_eq!(cleared.name, "别名");
+        assert_eq!(cleared.find(path).unwrap().forked_from, ORIGINAL);
+    }
+
+    #[test]
     fn attachments_can_be_revealed_but_cannot_be_used_as_projects_or_covers() {
         let (tmp, dir) = fixture();
         let root = tmp.path();

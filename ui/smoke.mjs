@@ -1,4 +1,4 @@
-// Run with the desktop IPC test bridge and the standalone CLI. See make smoke.
+// Run with the desktop IPC test bridge and the app in MCP mode. See make smoke.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'

@@ -156,30 +156,35 @@ impl Resources {
 
 pub struct Session {
     root: Result<PathBuf>,
-    cli: PathBuf,
+    executable: PathBuf,
     pub resources: Resources,
     accepting_drops: bool,
 }
 
 impl Session {
-    pub fn new(root: Result<PathBuf>, cli: PathBuf) -> Self {
+    pub fn new(root: Result<PathBuf>, executable: PathBuf) -> Self {
         Self {
             root,
-            cli,
+            executable,
             resources: Resources::default(),
             accepting_drops: false,
         }
     }
 
-    fn cli(&self) -> Result<&Path> {
-        if !self.cli.is_absolute() || !self.cli.symlink_metadata().is_ok_and(|m| m.is_file()) {
+    fn executable(&self) -> Result<&Path> {
+        if !self.executable.is_absolute()
+            || !self
+                .executable
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+        {
             return Err(AppError::new(
                 "NOT_FOUND",
-                "The bundled Forge3D CLI is missing. Reinstall the desktop app.",
-                "未找到内置的 Forge3D CLI，请重新安装桌面应用。",
+                "The Forge3D executable is missing. Reopen the desktop app.",
+                "找不到 Forge3D 应用程序，请重新打开桌面应用。",
             ));
         }
-        Ok(&self.cli)
+        Ok(&self.executable)
     }
 
     // A drop outside an open file form must not retain access to a local file.
@@ -289,9 +294,9 @@ impl Session {
                 json!(lib.localized(zh))
             }
             PickFiles { kind } => json!(self.select(host.pick(kind)?)?),
-            AgentPreview { force } => json!(agent::preview(root, force, self.cli()?)?),
+            AgentPreview { force } => json!(agent::preview(root, force, self.executable()?)?),
             AgentInit { revision, force } => {
-                json!(agent::init(root, Some(&revision), force, self.cli()?)?)
+                json!(agent::init(root, &revision, force, self.executable()?)?)
             }
             OpenUrl { url } => {
                 let url = url::Url::parse(&url)
@@ -429,10 +434,10 @@ mod tests {
         let home = tmp.path().canonicalize().unwrap();
         let root = home.join("Models");
         fs::create_dir_all(root.join("034.Print/working")).unwrap();
-        let cli = home.join("Forge3D Desktop").join("forge3d");
-        fs::create_dir(cli.parent().unwrap()).unwrap();
-        fs::write(&cli, b"fixture").unwrap();
-        (tmp, Session::new(Ok(root), cli))
+        let executable = home.join("Forge3D Desktop").join("forge3d");
+        fs::create_dir(executable.parent().unwrap()).unwrap();
+        fs::write(&executable, b"fixture").unwrap();
+        (tmp, Session::new(Ok(root), executable))
     }
 
     fn call(session: &mut Session, request: Value) -> Result<Value> {
@@ -492,11 +497,11 @@ mod tests {
     }
 
     #[test]
-    fn desktop_setup_uses_the_bundled_cli_and_never_falls_back_to_path() {
+    fn desktop_setup_uses_the_running_executable_and_never_falls_back_to_path() {
         let (_tmp, mut session) = fixture();
         let request = json!({"op":"agent_preview","force":false});
         let preview = call(&mut session, request.clone()).unwrap();
-        assert_eq!(preview["executable"], json!(session.cli));
+        assert_eq!(preview["executable"], json!(session.executable));
         let revision = &preview["revision"];
         let force = json!({"op":"agent_init","force":true,"revision":revision});
         assert_eq!(
@@ -513,10 +518,10 @@ mod tests {
             serde_json::from_slice(&fs::read(root.join(".mcp.json")).unwrap()).unwrap();
         assert_eq!(
             config["mcpServers"]["forge3d"]["command"],
-            json!(session.cli)
+            json!(session.executable)
         );
         assert!(!index::indexed(root));
-        fs::remove_file(&session.cli).unwrap();
+        fs::remove_file(&session.executable).unwrap();
         assert_eq!(call(&mut session, request).unwrap_err().code, "NOT_FOUND");
         assert!(
             call(

@@ -54,8 +54,8 @@ struct Cached {
 }
 
 type Cache = HashMap<String, Cached>;
-// CLI, MCP and desktop scans share the same path-based rules. Only project header
-// data is cached; filesystem identity and user metadata are checked every time.
+// Cache only project headers. Both the desktop app and MCP check filesystem
+// identity and user metadata on every scan.
 static CACHES: LazyLock<Mutex<HashMap<PathBuf, Cache>>> = LazyLock::new(Mutex::default);
 
 // Existing index keys and library snapshots use Go's RFC3339Nano, which trims

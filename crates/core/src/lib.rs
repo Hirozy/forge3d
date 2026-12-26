@@ -1,4 +1,4 @@
-//! Forge3D operations shared by the desktop app, CLI and MCP server.
+//! Forge3D operations shared by the desktop app and its MCP server.
 pub mod actions;
 pub mod agent;
 pub mod config;
