@@ -57,7 +57,7 @@ fn annex_b(mut bytes: &[u8], length_size: usize, out: &mut Vec<u8>) -> Result<()
     Ok(())
 }
 
-fn rgba(frame: &DecodedYUV<'_>, rotation: u16) -> Result<RgbaImage, String> {
+fn rgba(frame: &DecodedYUV<'_>, rotation: u16, max_side: usize) -> Result<RgbaImage, String> {
     let (w, h) = frame.dimensions();
     if !(2..=4096).contains(&w)
         || !(2..=4096).contains(&h)
@@ -68,9 +68,9 @@ fn rgba(frame: &DecodedYUV<'_>, rotation: u16) -> Result<RgbaImage, String> {
     }
     // Scale while sampling I420. No full-resolution RGBA allocation for 4K
     // videos, and seeking skips this conversion entirely until the target.
-    let divisor = w.max(h).max(960);
-    let width = (w * 960 / divisor).max(1);
-    let height = (h * 960 / divisor).max(1);
+    let divisor = w.max(h).max(max_side);
+    let width = (w * max_side / divisor).max(1);
+    let height = (h * max_side / divisor).max(1);
     let mut image = RgbaImage::new(width as u32, height as u32);
     let (sy, su, sv) = frame.strides();
     let (y, u, v) = (frame.y(), frame.u(), frame.v());
@@ -239,7 +239,7 @@ impl Decoder {
             }
             for _ in 0..run.sample_count {
                 let pts = decode_time + i64::from(offsets.next().unwrap_or(0));
-                times.push(pts as f64 / scale);
+                times.push(pts);
                 display_end = display_end.max(pts + i64::from(run.sample_delta));
                 decode_time += i64::from(run.sample_delta);
             }
@@ -247,9 +247,14 @@ impl Decoder {
         if times.len() != count || decode_time == 0 {
             return Err(INVALID.into());
         }
-        times.sort_unstable_by(f64::total_cmp);
+        times.sort_unstable();
         let start = times[0];
-        times.iter_mut().for_each(|t| *t -= start);
+        // Subtract in media ticks so an initial offset does not cause the
+        // displayed duration to round down by a second.
+        let times = times
+            .into_iter()
+            .map(|t| (t - start) as f64 / scale)
+            .collect();
         let sync: Vec<usize> = match table.stss {
             Some(s) => s
                 .entries
@@ -266,7 +271,7 @@ impl Decoder {
             packets,
             times,
             sync,
-            duration: display_end as f64 / scale - start,
+            duration: (display_end - start) as f64 / scale,
             prefix,
             length_size: avc.avcc.length_size_minus_one as usize + 1,
             rotation,
@@ -282,6 +287,21 @@ impl Decoder {
         self.duration
     }
 
+    // Seek straight to a sync sample near the middle. For single-GOP clips
+    // skip a few opening frames, without decoding half of a long recording.
+    pub fn poster(file: File, max_side: u32) -> Result<(RgbaImage, f64), String> {
+        let mut decoder = Self::open(file)?;
+        let middle = decoder.times.len() / 2;
+        let key = decoder.sync_sample(middle);
+        let target = if key == 0 { middle.min(8) } else { key };
+        let pixels = decoder.frame_at(target, max_side as usize)?;
+        Ok((pixels, decoder.duration()))
+    }
+
+    fn sync_sample(&self, target: usize) -> usize {
+        self.sync[self.sync.partition_point(|&i| i <= target) - 1]
+    }
+
     pub fn frame(&mut self, seconds: f64) -> Result<RgbaImage, String> {
         if !seconds.is_finite() {
             return Err(INVALID.into());
@@ -291,12 +311,16 @@ impl Decoder {
             .times
             .partition_point(|&time| time <= at + 1e-9)
             .saturating_sub(1);
+        self.frame_at(target, 960)
+    }
+
+    fn frame_at(&mut self, target: usize, max_side: usize) -> Result<RgbaImage, String> {
         if target + 1 == self.output
             && let Some(frame) = &self.last
         {
             return Ok(frame.clone());
         }
-        let key = self.sync[self.sync.partition_point(|&i| i <= target) - 1];
+        let key = self.sync_sample(target);
         if target < self.output || key > self.input {
             self.codec = H264::new().map_err(invalid)?;
             self.input = key;
@@ -326,14 +350,14 @@ impl Decoder {
                     .map_err(invalid)?
                 {
                     if self.output == target {
-                        self.last = Some(rgba(&yuv, self.rotation)?);
+                        self.last = Some(rgba(&yuv, self.rotation, max_side)?);
                     }
                     self.output += 1;
                 }
             } else {
                 if self.tail.is_empty() {
                     for yuv in self.codec.flush_remaining().map_err(invalid)? {
-                        self.tail.push_back(rgba(&yuv, self.rotation)?);
+                        self.tail.push_back(rgba(&yuv, self.rotation, max_side)?);
                     }
                 }
                 self.last = Some(self.tail.pop_front().ok_or(INVALID)?);
@@ -349,7 +373,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seeks_backwards_and_clamps_at_end_without_a_player_or_external_fixture() {
+    fn seek_and_poster_use_the_expected_samples_without_external_fixtures() {
         use mp4::{AvcConfig, Mp4Config, Mp4Sample, Mp4Writer};
         use openh264::{encoder::Encoder, formats::YUVBuffer, nal_units};
 
@@ -361,14 +385,14 @@ mod tests {
         };
         let mut mp4 = Mp4Writer::write_start(tempfile::tempfile().unwrap(), &config).unwrap();
         for (i, gray) in [32, 225].into_iter().enumerate() {
-            let mut pixels = vec![128; 64 * 64 * 3 / 2];
-            pixels[..64 * 64].fill(gray);
-            let yuv = YUVBuffer::from_vec(pixels, 64, 64);
+            let mut pixels = vec![128; 96 * 64 * 3 / 2];
+            pixels[..96 * 64].fill(gray);
+            let yuv = YUVBuffer::from_vec(pixels, 96, 64);
             let mut encoder = Encoder::new().unwrap();
             let bits = encoder.encode(&yuv).unwrap().to_vec();
             let mut nals = nal_units(&bits).map(|n| &n[3..]);
             let avc = AvcConfig {
-                width: 64,
+                width: 96,
                 height: 64,
                 seq_param_set: nals.next().unwrap().to_vec(),
                 pic_param_set: nals.next().unwrap().to_vec(),
@@ -386,7 +410,7 @@ mod tests {
                 &Mp4Sample {
                     start_time: i as u64 * 500,
                     duration: 500,
-                    rendering_offset: 0,
+                    rendering_offset: 1,
                     is_sync: true,
                     bytes: bytes.into(),
                 },
@@ -394,13 +418,18 @@ mod tests {
             .unwrap();
         }
         mp4.write_end().unwrap();
-        let mut player = Decoder::open(mp4.into_writer()).unwrap();
+        let file = mp4.into_writer();
+        let mut player = Decoder::open(file.try_clone().unwrap()).unwrap();
         assert_eq!(player.duration(), 1.);
         assert!(player.frame(0.0).unwrap()[(0, 0)][0] < 40);
         assert!(player.frame(0.5).unwrap()[(0, 0)][0] > 210);
         assert!(player.frame(1.1).unwrap()[(0, 0)][0] > 210);
         assert!(player.frame(0.1).unwrap()[(0, 0)][0] < 40);
         assert!(player.frame(f64::NAN).is_err());
+        let (poster, duration) = Decoder::poster(file, 48).unwrap();
+        assert_eq!(duration, 1.);
+        assert_eq!(poster.dimensions(), (48, 32));
+        assert!(poster[(0, 0)][0] > 210);
     }
 
     #[test]

@@ -419,12 +419,6 @@ impl Gallery {
                                             v.t("搜索名称、编号、标签", "Number, name or tag");
                                         v.search
                                             .update(cx, |s, cx| s.set_placeholder(label, w, cx));
-                                        if let Some(p) = v.player.as_ref() {
-                                            p.update(cx, |p, cx| {
-                                                p.zh = v.zh;
-                                                cx.notify();
-                                            });
-                                        }
                                         cx.notify();
                                     })),
                             ),
@@ -528,7 +522,7 @@ impl Gallery {
                         self.t("切换预览栏", "Toggle preview"),
                         self.show_preview,
                     )
-                    .on_click(cx.listener(|v, _, w, cx| v.toggle_preview(w, cx))),
+                    .on_click(cx.listener(|v, _, _, cx| v.toggle_preview(cx))),
                 )
             })
     }
@@ -666,15 +660,13 @@ impl Gallery {
         self.model_dialog.is_some()
             || self.import_dialog.is_some()
             || self.setup.is_some()
-            || self.lightbox
+            || self.video_popup.is_some()
+            || self.lightbox.is_some()
     }
 
     pub(crate) fn open_inventory(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.inventory.is_some() || self.busy || !self.can_leave(cx) {
             return;
-        }
-        if self.player.is_some() {
-            self.select(self.selected, None, w, cx);
         }
         self.focus.focus(w, cx);
         self.notice = None;
@@ -692,7 +684,8 @@ impl Gallery {
             self.cancel_import(w, cx);
         } else {
             self.model_dialog = None;
-            self.lightbox = false;
+            self.lightbox = None;
+            self.video_popup = None;
             self.setup = None;
         }
         self.focus.focus(w, cx);
@@ -701,7 +694,9 @@ impl Gallery {
 
     fn overlay(&mut self, cx: &mut Context<Self>) -> Div {
         let p = Palette::new(cx);
-        let content = if self.import_dialog.is_some() {
+        let content = if let Some(video) = &self.video_popup {
+            self.video_dialog(video, cx)
+        } else if self.import_dialog.is_some() {
             self.render_import_dialog(cx)
         } else if self.model_dialog.is_some() {
             self.render_model_dialog(cx)
@@ -714,7 +709,7 @@ impl Gallery {
                 .rounded_xl()
                 .p_4()
                 .shadow_lg()
-                .child(self.album(self.selected.expect("preview selection"), true, cx))
+                .child(self.album(self.selected.expect("preview selection"), None, cx))
         };
         row()
             .absolute()
@@ -736,8 +731,20 @@ impl Gallery {
         }
         match key.keystroke.key.as_str() {
             "escape" => self.dismiss(w, cx),
-            "left" if self.lightbox => self.step_photo(-1, cx),
-            "right" if self.lightbox => self.step_photo(1, cx),
+            "space" if self.video_popup.is_some() => {
+                if !key.is_held {
+                    self.video_popup
+                        .as_ref()
+                        .unwrap()
+                        .player
+                        .update(cx, |p, cx| {
+                            p.toggle();
+                            cx.notify();
+                        });
+                }
+            }
+            "left" if self.lightbox.is_some() => self.step_photo(-1, cx),
+            "right" if self.lightbox.is_some() => self.step_photo(1, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -791,7 +798,7 @@ impl Render for Gallery {
                     el.on_action(cx.listener(|v, _: &Find, w, cx| {
                         v.search.read(cx).focus_handle(cx).focus(w, cx)
                     }))
-                    .on_action(cx.listener(|v, _: &TogglePreview, w, cx| v.toggle_preview(w, cx)))
+                    .on_action(cx.listener(|v, _: &TogglePreview, _, cx| v.toggle_preview(cx)))
                 },
             )
             .when(!modal && self.in_detail, |el| {

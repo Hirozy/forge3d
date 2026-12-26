@@ -152,7 +152,7 @@ def project(path, name, kind, preview):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=200)
-    parser.add_argument("--video", type=Path, help="optional local H.264 MP4 for model 001")
+    parser.add_argument("--video", type=Path, help="optional local H.264 MP4 for single and multi-video previews")
     args = parser.parse_args()
     if not 1 <= args.count <= 999:
         parser.error("--count must be between 1 and 999")
@@ -179,7 +179,7 @@ favorite: {str(n % 4 == 1).lower()}
 tags: [PLA, 样件]
 notes: Test print · 首次试印
 """
-        if n % 3 == 1 or n == args.count:
+        if n % 3 == 1 or (n == args.count and n != 3):
             (model / "working").mkdir()
             shutil.copyfile(model / original, model / "working/Variant.3mf")
             metadata += f"""preferred: working/Variant.3mf
@@ -197,6 +197,18 @@ files:
                 metadata += "cover: assets/Detail.png\n"
         if n == 1 and args.video:
             shutil.copyfile(args.video, model / "assets/Print.mp4")
+        # Keep multi-page testing bounded even if given a large external clip.
+        if n == 2 and args.video and args.video.stat().st_size <= 8 * 1024 * 1024:
+            (model / "assets").mkdir()
+            for take in range(1, 8):
+                shutil.copyfile(args.video, model / f"assets/Print-{take:02}.mp4")
+            (model / "assets/Unsupported.mp4").write_bytes(b"invalid video fixture")
+        if n == 3:
+            assets = model / "assets"
+            assets.mkdir()
+            for i, color in enumerate([*COLORS, "9562C5"], start=1):
+                (assets / f"Detail-{i:02}.png").write_bytes(thumbnail(kind, color))
+            (assets / "Unsupported.png").write_bytes(b"invalid image fixture")
         (model / "model.yaml").write_text(metadata, encoding="utf-8")
     print(root)
 

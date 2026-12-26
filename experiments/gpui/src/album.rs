@@ -1,7 +1,7 @@
 //! Navigation within a model never retargets the file notes or the fork source.
 use super::*;
 use crate::{
-    preview::Source,
+    preview::{Source, Thumbnail},
     ui::{Palette, icon, row, stack},
 };
 use forge3d_core::{Model, Patch};
@@ -11,6 +11,27 @@ struct Slide {
     file: usize,
     kind: &'static str,
     number: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Lightbox {
+    Album,
+    Attachments(usize),
+}
+
+// Grid order is independent of the chosen cover and embedded project photos.
+fn attachments(model: &Model) -> Vec<Slide> {
+    model
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.group == "image")
+        .map(|(file, _)| Slide {
+            file,
+            kind: "asset",
+            number: 0,
+        })
+        .collect()
 }
 
 fn slides(model: &Model, selected: Option<usize>) -> Vec<Slide> {
@@ -54,20 +75,65 @@ fn slides(model: &Model, selected: Option<usize>) -> Vec<Slide> {
 }
 
 impl Gallery {
+    pub(crate) fn open_attachment(
+        &mut self,
+        i: usize,
+        j: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || !self.in_detail || self.modal_open() || self.selected != Some(i) {
+            return;
+        }
+        let Some(index) = attachments(&self.library.models[i])
+            .iter()
+            .position(|slide| slide.file == j)
+        else {
+            return;
+        };
+        self.lightbox = Some(Lightbox::Attachments(index));
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn photo_index(&mut self) -> &mut usize {
+        match &mut self.lightbox {
+            Some(Lightbox::Attachments(index)) => index,
+            _ => &mut self.slide,
+        }
+    }
+
     pub(crate) fn step_photo(&mut self, step: isize, cx: &mut Context<Self>) {
         let Some(i) = self.selected else { return };
-        let count = slides(&self.library.models[i], self.file).len();
+        let model = &self.library.models[i];
+        let count = if matches!(self.lightbox, Some(Lightbox::Attachments(_))) {
+            model.files.iter().filter(|f| f.group == "image").count()
+        } else {
+            slides(model, self.file).len()
+        };
         if count > 0 {
-            self.slide = (self.slide as isize + step).rem_euclid(count as isize) as usize;
+            let index = self.photo_index();
+            *index = (*index as isize + step).rem_euclid(count as isize) as usize;
             cx.notify();
         }
     }
 
-    pub(crate) fn album(&mut self, i: usize, full: bool, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn album(
+        &mut self,
+        i: usize,
+        inline_height: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let full = inline_height.is_none();
         let p = Palette::new(cx);
         let m = &self.library.models[i];
-        let list = slides(m, self.file);
-        let Some(slide) = list.get(self.slide).or_else(|| list.first()) else {
+        // The inline preview stays mounted below the popup and keeps its own slide.
+        let (list, index) = match self.lightbox {
+            Some(Lightbox::Attachments(index)) if full => (attachments(m), index),
+            _ => (slides(m, self.file), self.slide),
+        };
+        let current = if index < list.len() { index } else { 0 };
+        let Some(slide) = list.get(current) else {
             return row()
                 .w_full()
                 .h(px(94.))
@@ -85,12 +151,7 @@ impl Gallery {
             number: slide.number,
             side: if full { 1600 } else { 720 },
         };
-        let image = self.cache.get(&self.root, m, f, source, cx);
-        let current = if self.slide < list.len() {
-            self.slide
-        } else {
-            0
-        };
+        let image = self.cache.lookup(&self.root, m, f, source, cx);
         let label = match slide.kind {
             "picture" => format!("{} {}", self.t("内嵌图片", "Photo"), slide.number),
             "plate" => format!("{} {}", self.t("打印盘", "Plate"), slide.number),
@@ -98,7 +159,8 @@ impl Gallery {
             _ => self.t("封面", "Cover").to_string(),
         };
         let can_set = self.in_detail
-            && !full
+            && (!full || slide.kind == "asset")
+            && matches!(image, Thumbnail::Ready(..))
             && self.library.indexed
             && !m.read_only
             && matches!(slide.kind, "cover" | "asset");
@@ -117,6 +179,9 @@ impl Gallery {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(m.name.clone()),
                     )
+                    .when(slide.kind == "asset" && self.in_detail, |e| {
+                        e.child(self.media_file_tools(i, slide.file, cx))
+                    })
                     .child(
                         p.tool("exit-preview", "x", self.t("关闭", "Close"), false)
                             .on_click(cx.listener(|v, _, w, cx| v.dismiss(w, cx))),
@@ -128,21 +193,30 @@ impl Gallery {
             .w_full()
             .min_h_0()
             .when(full, |e| e.flex_1())
-            .when(!full, |e| e.h(px(if self.in_detail { 276. } else { 204. })))
+            .when_some(inline_height, |e, height| e.h(px(height)))
             .bg(p.canvas)
             .text_color(p.muted)
             .rounded_lg()
             .overflow_hidden()
             .p_2()
             .justify_center()
-            .when_some(image.clone(), |el, image| {
-                el.child(img(image).size_full().object_fit(ObjectFit::Contain))
+            .map(|frame| match image {
+                Thumbnail::Ready(image, _) => {
+                    frame.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                }
+                Thumbnail::Pending => frame.child(icon("image", 32.)),
+                Thumbnail::Unavailable => frame.child(
+                    stack()
+                        .items_center()
+                        .gap_2()
+                        .child(icon("image-off", 32.))
+                        .child(self.t("无法预览此图片", "Image preview unavailable")),
+                ),
             })
-            .when(image.is_none(), |el| el.child(icon("image", 32.)))
             .when(!full, |e| {
                 e.cursor_pointer().on_click(cx.listener(|v, _, w, cx| {
                     if !v.saving {
-                        v.lightbox = true;
+                        v.lightbox = Some(Lightbox::Album);
                         v.focus.focus(w, cx);
                         cx.notify();
                     }
@@ -163,7 +237,9 @@ impl Gallery {
                     number: photo.number,
                     side: 120,
                 };
-                let thumbnail = self.cache.get(&self.root, m, &m.files[photo.file], src, cx);
+                let thumbnail = self
+                    .cache
+                    .lookup(&self.root, m, &m.files[photo.file], src, cx);
                 let tile = row()
                     .id(("album-photo", index))
                     .size(px(60.))
@@ -176,11 +252,16 @@ impl Gallery {
                     .cursor_pointer()
                     .when(index == current, |e| e.border_2().border_color(p.accent))
                     .hover(move |s| s.border_color(p.accent))
-                    .when_some(thumbnail, |e, image| {
-                        e.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    .text_color(p.muted)
+                    .map(|tile| match thumbnail {
+                        Thumbnail::Ready(image, _) => {
+                            tile.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                        }
+                        Thumbnail::Pending => tile.child(icon("image", 18.)),
+                        Thumbnail::Unavailable => tile.child(icon("image-off", 18.)),
                     })
                     .on_click(cx.listener(move |v, _, _, cx| {
-                        v.slide = index;
+                        *v.photo_index() = index;
                         cx.notify();
                     }));
                 strip = strip.child(tile);
@@ -227,6 +308,9 @@ impl Gallery {
                             reset,
                         )
                         .on_click(cx.listener(move |v, _, w, cx| {
+                            if full {
+                                v.dismiss(w, cx);
+                            }
                             v.patch_model(
                                 Patch {
                                     cover: Some(path.clone()),
@@ -243,7 +327,7 @@ impl Gallery {
                         p.tool("zoom", "maximize-2", self.t("放大查看", "Enlarge"), false)
                             .on_click(cx.listener(|v, _, w, cx| {
                                 if !v.saving {
-                                    v.lightbox = true;
+                                    v.lightbox = Some(Lightbox::Album);
                                     v.focus.focus(w, cx);
                                     cx.notify();
                                 }
@@ -256,8 +340,33 @@ impl Gallery {
 
 #[cfg(test)]
 mod tests {
-    use super::{Model, slides};
+    use super::{Model, attachments, slides};
     use forge3d_core::FileEntry;
+
+    #[test]
+    fn attachment_order_is_not_changed_by_a_cover_or_duplicate_names() {
+        let m = Model {
+            files: [
+                ("working/v2.3mf", "working"),
+                ("assets/a/part.png", "image"),
+                ("assets/print.mp4", "video"),
+                ("assets/b/part.png", "image"),
+            ]
+            .map(|(path, group)| FileEntry {
+                path: path.into(),
+                group: group.into(),
+                ..Default::default()
+            })
+            .into(),
+            cover: "assets/b/part.png".into(),
+            ..Default::default()
+        };
+        assert_eq!(slides(&m, None)[0].file, 3);
+        assert_eq!(
+            attachments(&m).iter().map(|s| s.file).collect::<Vec<_>>(),
+            [1, 3]
+        );
+    }
 
     #[test]
     fn photos_and_numbered_plates_do_not_repeat_across_forks() {

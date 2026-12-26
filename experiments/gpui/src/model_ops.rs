@@ -67,7 +67,7 @@ fn trash_label(zh: bool) -> &'static str {
     }
 }
 
-fn reveal_label(zh: bool) -> &'static str {
+pub(crate) fn reveal_label(zh: bool) -> &'static str {
     match (cfg!(windows), zh) {
         (true, true) => "在资源管理器中显示",
         (true, false) => "Show in Explorer",
@@ -205,6 +205,15 @@ impl Gallery {
                 .clone_from(&self.library.models[index].revision);
             self.run_model_operation(Operation::Update(patch), window, cx);
         }
+    }
+
+    pub(crate) fn reveal_file(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.launch_project(path, After::Reveal, window, cx);
     }
 
     fn launch_project(
@@ -395,13 +404,8 @@ impl Gallery {
             )
     }
 
-    pub(crate) fn file_actions(&self, i: usize, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn file_actions(&self, i: usize, j: usize, cx: &mut Context<Self>) -> Div {
         let m = &self.library.models[i];
-        let active = self
-            .file
-            .or_else(|| m.files.iter().position(|f| f.group == "original"))
-            .or_else(|| m.files.iter().position(|f| f.project()));
-        let Some(j) = active else { return div() };
         let f = &m.files[j];
         let p = Palette::new(cx);
         let preferred = m.preferred == f.path;
@@ -459,9 +463,7 @@ impl Gallery {
             })
             .child(
                 p.tool("reveal-file", "folder-search", reveal_label(self.zh), false)
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.launch_project(path.clone(), After::Reveal, w, cx)
-                    })),
+                    .on_click(cx.listener(move |v, _, w, cx| v.reveal_file(path.clone(), w, cx))),
             )
             .when(working, |el| {
                 let target = f.path.clone();

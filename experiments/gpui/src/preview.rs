@@ -1,5 +1,5 @@
 //! Decode only visible tiles, off the UI thread. Eviction also frees GPU atlas entries.
-use crate::Gallery;
+use crate::{Gallery, video::Decoder};
 use forge3d_core::{FileEntry, Model};
 use gpui_kit::{App, AppContext, Context, RenderImage};
 use image::{Frame, ImageReader, RgbaImage};
@@ -25,6 +25,12 @@ pub struct Source {
 }
 
 impl Source {
+    const VIDEO: Self = Self {
+        kind: "video",
+        number: 0,
+        side: 400,
+    };
+
     pub fn tile(file: &FileEntry) -> Self {
         Self {
             kind: if file.group == "image" {
@@ -38,8 +44,22 @@ impl Source {
     }
 }
 
-fn decode(root: &Path, model: &Model, f: &FileEntry, src: Source) -> Option<Arc<RenderImage>> {
+#[derive(Clone)]
+struct Preview {
+    image: Arc<RenderImage>,
+    duration: Option<f64>,
+}
+
+fn decode(root: &Path, model: &Model, f: &FileEntry, src: Source) -> Option<Preview> {
     let max_side = src.side;
+    if src == Source::VIDEO {
+        let handle = forge3d_core::image::open_asset(root, model, f).ok()?;
+        let (pixels, duration) = Decoder::poster(handle, max_side).ok()?;
+        return Some(Preview {
+            image: render_image(pixels),
+            duration: Some(duration),
+        });
+    }
     let (bytes, _) = forge3d_core::image::image(root, model, f, src.kind, src.number).ok()?;
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -55,7 +75,10 @@ fn decode(root: &Path, model: &Model, f: &FileEntry, src: Source) -> Option<Arc<
     } else {
         image.into_rgba8()
     };
-    Some(render_image(pixels))
+    Some(Preview {
+        image: render_image(pixels),
+        duration: None,
+    })
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -67,10 +90,15 @@ struct Key {
     src: Source,
 }
 
-type Tile = Option<Arc<RenderImage>>;
+pub enum Thumbnail {
+    Pending,
+    Unavailable,
+    Ready(Arc<RenderImage>, Option<f64>),
+}
+
 #[derive(Default)]
 pub struct Cache {
-    entries: VecDeque<(Key, Tile)>,
+    entries: VecDeque<(Key, Option<Preview>)>,
     pending: HashSet<Key>,
     generation: usize,
     pub capacity: usize,
@@ -80,9 +108,9 @@ impl Cache {
     pub fn clear(&mut self, cx: &mut App) {
         self.generation += 1;
         self.pending.clear();
-        for (_, image) in self.entries.drain(..) {
-            if let Some(image) = image {
-                cx.drop_image(image, None);
+        for (_, entry) in self.entries.drain(..) {
+            if let Some(preview) = entry {
+                cx.drop_image(preview.image, None);
             }
         }
     }
@@ -94,7 +122,36 @@ impl Cache {
         f: &FileEntry,
         src: Source,
         cx: &mut Context<Gallery>,
-    ) -> Tile {
+    ) -> Option<Arc<RenderImage>> {
+        match self.lookup(root, model, f, src, cx) {
+            Thumbnail::Ready(image, _) => Some(image),
+            _ => None,
+        }
+    }
+
+    pub fn thumbnail(
+        &mut self,
+        root: &Path,
+        model: &Model,
+        file: &FileEntry,
+        cx: &mut Context<Gallery>,
+    ) -> Thumbnail {
+        let source = if file.group == "video" {
+            Source::VIDEO
+        } else {
+            Source::tile(file)
+        };
+        self.lookup(root, model, file, source, cx)
+    }
+
+    pub fn lookup(
+        &mut self,
+        root: &Path,
+        model: &Model,
+        f: &FileEntry,
+        src: Source,
+        cx: &mut Context<Gallery>,
+    ) -> Thumbnail {
         let key = Key {
             dir: model.dir.clone(),
             path: f.path.clone(),
@@ -104,14 +161,21 @@ impl Cache {
         };
         if let Some(ix) = self.entries.iter().position(|entry| entry.0 == key) {
             let hit = self.entries.remove(ix).unwrap();
-            let image = hit.1.clone();
+            let preview = hit.1.clone();
             self.entries.push_back(hit);
-            return image;
+            return match preview {
+                Some(p) => Thumbnail::Ready(p.image, p.duration),
+                None => Thumbnail::Unavailable,
+            };
         }
         // A completed decode triggers a new render. During a fast scroll, rows
         // which have left the viewport never join a stale work queue.
-        if self.pending.len() >= 4 || !self.pending.insert(key.clone()) {
-            return None;
+        // Leave room for model images even on a page full of videos.
+        if self.pending.len() >= 4
+            || (src == Source::VIDEO && self.pending.iter().filter(|k| k.src == src).count() >= 2)
+            || !self.pending.insert(key.clone())
+        {
+            return Thumbnail::Pending;
         }
         let (generation, root, model, f) =
             (self.generation, root.to_owned(), model.clone(), f.clone());
@@ -135,19 +199,19 @@ impl Cache {
                     && let Some(ix) = cache.entries.iter().position(|(k, _)| k.src.side > 720)
                     && let Some((_, Some(old))) = cache.entries.remove(ix)
                 {
-                    cx.drop_image(old, None);
+                    cx.drop_image(old.image, None);
                 }
                 cache.entries.push_back((key, result));
                 while cache.entries.len() > cache.capacity.max(72) {
                     if let Some((_, Some(old))) = cache.entries.pop_front() {
-                        cx.drop_image(old, None);
+                        cx.drop_image(old.image, None);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
-        None
+        Thumbnail::Pending
     }
 }
 
@@ -156,6 +220,22 @@ impl Cache {
     #[cfg(feature = "visual")]
     pub fn ready(&self) -> bool {
         self.pending.is_empty()
+    }
+
+    pub fn loaded_video_poster(&self, dir: &str, path: &str) -> bool {
+        self.entries.iter().any(|(key, preview)| {
+            key.dir == dir && key.path == path && key.src == Source::VIDEO && preview.is_some()
+        })
+    }
+
+    pub fn loaded_attachment(&self, dir: &str, path: &str, side: u32) -> bool {
+        self.entries.iter().any(|(key, preview)| {
+            key.dir == dir
+                && key.path == path
+                && key.src.kind == "asset"
+                && key.src.side == side
+                && preview.is_some()
+        })
     }
 
     pub fn loaded_photo(&self, kind: &str, number: usize) -> bool {

@@ -10,6 +10,7 @@ mod library;
 // Both front ends serve the same tools, schemas and stdio protocol.
 #[path = "../../../crates/desktop/src/mcp.rs"]
 mod mcp;
+mod media_gallery;
 mod model_ops;
 mod model_page;
 mod player;
@@ -20,6 +21,7 @@ mod smoke;
 mod ui;
 mod video;
 
+use album::Lightbox;
 use forge3d_core::{Library, config, scan};
 use gpui_kit::{
     component::{
@@ -30,7 +32,7 @@ use gpui_kit::{
     *,
 };
 use library::{Draft, Filter};
-use player::Player;
+use media_gallery::VideoPopup;
 use std::{env, path::PathBuf, time::Duration};
 
 struct Destination {
@@ -44,7 +46,7 @@ struct Gallery {
     model_dialog: Option<model_ops::ModelDialog>,
     import_dialog: Option<ingest::ImportDialog>,
     setup: Option<setup::Setup>,
-    lightbox: bool,
+    lightbox: Option<Lightbox>,
     slide: usize,
     dialog_visible: bool,
     root: PathBuf,
@@ -64,7 +66,9 @@ struct Gallery {
     file: Option<usize>,
     notes: Entity<TextareaState>,
     draft: Option<Draft>,
-    player: Option<Entity<Player>>,
+    video_popup: Option<VideoPopup>,
+    video_offset: usize,
+    image_offset: usize,
     cache: preview::Cache,
     busy: bool,
     saving: bool,
@@ -107,7 +111,7 @@ impl Gallery {
             model_dialog: None,
             import_dialog: None,
             setup: None,
-            lightbox: false,
+            lightbox: None,
             slide: 0,
             dialog_visible: false,
             root,
@@ -127,7 +131,9 @@ impl Gallery {
             file: None,
             notes,
             draft: None,
-            player: None,
+            video_popup: None,
+            video_offset: 0,
+            image_offset: 0,
             cache: preview::Cache::default(),
             busy: false,
             saving: false,
@@ -144,7 +150,6 @@ impl Gallery {
                         if window.is_window_active()
                             && view.notice.is_none()
                             && !view.dirty(cx)
-                            && view.player.is_none()
                             && view.inventory.is_none()
                             && !view.modal_open()
                         {
@@ -182,18 +187,7 @@ impl Gallery {
         );
     }
 
-    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.in_detail {
-            return;
-        }
-        if self.show_preview {
-            if !self.can_leave(cx) {
-                return;
-            }
-            if self.player.is_some() {
-                self.select(self.selected, None, window, cx);
-            }
-        }
+    fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         self.show_preview = !self.show_preview;
         cx.notify();
     }
@@ -470,20 +464,21 @@ impl Gallery {
         if selected.is_none() {
             self.in_detail = false;
         }
+        if self.selected != selected {
+            self.video_offset = 0;
+            self.image_offset = 0;
+        }
         self.selected = selected;
-        self.file = file;
+        // A video upload can target a newly added clip. Don't turn it into
+        // a project selection or start playback during a scan.
+        self.file = selected
+            .and_then(|i| file.filter(|&j| self.library.models[i].files[j].group != "video"));
         self.slide = 0;
-        self.lightbox = false;
-        self.player = None;
+        self.lightbox = None;
+        self.video_popup = None;
         self.draft = selected.map(|i| {
             let m = &self.library.models[i];
-            let entry = file.and_then(|n| m.files.get(n));
-            if let Some(f) = entry.filter(|f| f.group == "video") {
-                self.player = Some(cx.new(|cx| {
-                    Player::new(self.root.clone(), m.clone(), f.clone(), self.zh, window, cx)
-                }));
-            }
-            Draft::new(m, entry)
+            Draft::new(m, self.file.and_then(|n| m.files.get(n)))
         });
         let text = self
             .draft
