@@ -1,4 +1,4 @@
-"""Build a disposable gallery for the GPUI experiment. Prints its new root."""
+"""Build a disposable Forge3D gallery. Prints its new root."""
 
 import argparse
 from functools import lru_cache

@@ -35,11 +35,12 @@ checkout to update this file.
 - Put shared behavior in `crates/core`. Start with `src/scan.rs` for discovery,
   `src/actions.rs` for edits, and `src/import.rs` or `src/uploads.rs` for
   incoming files. Keep OS-specific behavior in `src/platform/` and `src/lock/`.
-- Check core types, `crates/desktop/src/{ipc,mcp}.rs` and `ui/src/desktop.ts`
-  when a contract changes. Update affected schemas, handlers, clients and tests.
+- Check core types, GPUI views and `crates/desktop/src/mcp.rs` when a
+  contract changes. Update affected schemas, handlers, clients and tests.
   Preserve intentional differences in the README interface table. Keep MCP
   stdout reserved for protocol messages and send startup errors to stderr.
-- Keep the desktop app local. Use Tauri IPC and the read-only media protocol.
+- Keep the desktop app local. Use the core library's checked file handles
+  for media and avoid blocking the GPUI thread during file operations.
   Do not introduce a network listener or expose arbitrary filesystem paths.
   Preserve index requirements for desktop edits. Agent setup works before
   indexing and points to the running application's absolute path without
@@ -47,29 +48,32 @@ checkout to update this file.
   existing desktop session.
   Bind confirmation to the preview revision, executable and force mode.
   Preserve unrelated instructions and MCP servers even with **Force update**.
-- Provide English and Simplified Chinese desktop text in
-  `ui/src/messages.ts` or `ui/src/dialogMessages.ts`. Localize
-  errors and warnings in Rust. Keep `README.md` and `README.zh-CN.md` in sync.
+- Provide English and Simplified Chinese desktop text alongside each view
+  in `crates/desktop/src/`. Localize errors and warnings in Rust. Keep
+  `README.md` and `README.zh-CN.md` in sync.
 
 ## Build and verify
 
-Use stable Rust, Node.js 22.12+ and npm. Run `npm --prefix ui ci`, then
-`node ui/desktop.mjs build` for the release app or `node ui/desktop.mjs build debug`
-for a debug build. On macOS, `make build` and `make build debug` handle these
-steps. Use `make build release` to also package the macOS app, DMG and ZIP.
-Rebuild after frontend changes. Keep the executable under the Cargo
-target directory and keep generated bundles, binaries and local library data
-out of Git.
+Use stable Rust. On macOS, install the Xcode Metal toolchain and run
+`make build` or `make build debug` to create `Forge3D.app`. Use
+`make build release` to also package the DMG and ZIP. On Windows, build
+with `cargo build --release --locked` and package with NSIS 3 via
+`scripts/package-windows.ps1`. Rebuild after UI changes. Keep the executable
+under the Cargo target directory and keep generated bundles, binaries and
+local library data out of Git.
 
 - Add regression tests near the affected Rust module, in `crates/desktop/tests/`
-  for process behavior or in `ui/smoke.mjs` for desktop flows. Cover failed writes
-  and stale revisions when changing mutations. Stub external launches.
+  for process behavior or in `crates/desktop/src/smoke.rs` for desktop flows.
+  Cover failed writes and stale revisions when changing mutations. Stub
+  external launches.
 - Run `make test` on macOS. Equivalent checks on both platforms are
-  `cargo fmt --all -- --check`, `cargo test --workspace --locked` and
-  `cargo clippy --workspace --locked --all-targets -- -D warnings`.
-- For UI or IPC changes run `make smoke` or `node ui/desktop.mjs smoke`.
-  If Chromium is missing, run `npx --no-install playwright-core install chromium`
-  from `ui/`. For system WebView checks run `node ui/desktop.mjs native`.
+  `cargo fmt --all -- --check`, `cargo test --workspace --locked`,
+  `cargo clippy --workspace --locked --all-targets -- -D warnings` and
+  `cargo clippy --locked -p forge3d --all-targets --features smoke -- -D warnings`.
+- For UI changes run `make smoke` with Python 3 and FFmpeg with libx264.
+  On Windows use `cargo build --locked -p forge3d --features smoke --target-dir target/smoke`
+  and `python crates/desktop/smoke.py target/smoke/debug/forge3d.exe`.
+  Keep the smoke driver separate from the regular application.
 - Check platform-specific behavior on the affected OS when available. Report
   what was tested and any gaps. CI covers macOS and Windows in
   `.github/workflows/test.yml`.

@@ -1,8 +1,3 @@
-/ui/node_modules/
-/ui/dist/
 .DS_Store
 /target/
-
-/crates/desktop/gen/
-/experiments/gpui/target/
-/experiments/gpui/__pycache__/
+__pycache__/

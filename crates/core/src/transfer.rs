@@ -1,5 +1,5 @@
-//! Desktop file selection, staged copies and export. The webview only sees
-//! opaque selection IDs. Source paths come from the OS picker or a drop event.
+//! Desktop file selection, staged copies and export.
+//! Source paths come from the OS picker or a drop event.
 use crate::{
     AppError, Model, Result, image, lock,
     platform::fs::{file_info, open_local_source, open_root},

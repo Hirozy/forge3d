@@ -1,6 +1,6 @@
 name: Test Forge3D
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
@@ -15,24 +15,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup component add rustfmt clippy
+      - if: runner.os == 'macOS'
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - run: cargo fmt --all -- --check
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm --prefix ui ci --no-audit --no-fund
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked -p forge3d --all-targets --features smoke -- -D warnings
       - run: cargo test --workspace --locked
-      - run: npx --no-install playwright-core install chromium
-        working-directory: ui
-      - run: node ui/desktop.mjs smoke
       - name: Package and verify the macOS release
         if: runner.os == 'macOS'
         run: |
           make build release
+          app=target/release/Forge3D.app
           bundle=target/release/bundle
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = Forge3D
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = com.hirozy.forge3d
+          test -x "$app/Contents/MacOS/forge3d"
           hdiutil verify "$bundle"/dmg/*.dmg
           ditto -x -k "$bundle"/zip/*.zip "$RUNNER_TEMP/forge3d-zip"
           codesign --verify --deep --strict "$RUNNER_TEMP/forge3d-zip/Forge3D.app"
-          diff -qr "$bundle/macos/Forge3D.app" "$RUNNER_TEMP/forge3d-zip/Forge3D.app"
-      - if: runner.os == 'Windows'
-        run: node ui/desktop.mjs package
+          diff -qr "$app" "$RUNNER_TEMP/forge3d-zip/Forge3D.app"
+      - name: Package the Windows release
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/package-windows.ps1
