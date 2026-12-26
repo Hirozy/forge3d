@@ -1,5 +1,6 @@
 //! The inventory lives in the same workspace as the selected model library.
 mod editor;
+mod photos;
 mod stock;
 mod view;
 
@@ -17,19 +18,31 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+use photos::{Photo, Thumbnails};
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{cell::RefCell, path::PathBuf, sync::Arc, time::Duration};
 use stock::{Change, Product, Spool, Stock};
+
+pub struct Indexed;
+impl EventEmitter<Indexed> for InventoryView {}
+
+enum Pending {
+    Edit(Mode),
+    Pick,
+    Save(Change),
+}
 
 pub struct InventoryView {
     root: PathBuf,
     zh: bool,
     stock: Stock,
     selected: String,
+    focus: FocusHandle,
     search: Entity<InputState>,
     material: String,
     sold_out: bool,
     draft: Option<Draft>,
+    pending: Option<Pending>,
     notice: Option<AppError>,
     saving: bool,
     loading: bool,
@@ -37,18 +50,22 @@ pub struct InventoryView {
     photo_serial: usize,
     frame: Option<Arc<RenderImage>>,
     photo_error: bool,
+    thumbnails: RefCell<Thumbnails>,
 }
 
 impl InventoryView {
     pub fn new(root: PathBuf, zh: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
         let search = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&search, |v, _, event, cx| {
-            if matches!(event, InputEvent::Change) && v.draft.is_none() && !v.saving {
-                v.reselect(cx);
+            if matches!(event, InputEvent::Change) && v.draft.is_none() && !v.busy() {
+                v.reselect(false, cx);
             }
         })
         .detach();
         cx.on_release(|v, cx| {
+            v.thumbnails.get_mut().clear(cx);
             if let Some(frame) = v.frame.take() {
                 cx.drop_image(frame, None);
             }
@@ -57,12 +74,14 @@ impl InventoryView {
         let mut view = Self {
             root,
             zh,
+            focus,
             search,
             stock: Stock::default(),
             selected: String::new(),
             material: String::new(),
             sold_out: false,
             draft: None,
+            pending: None,
             notice: None,
             saving: false,
             loading: false,
@@ -70,6 +89,7 @@ impl InventoryView {
             photo_serial: 0,
             frame: None,
             photo_error: false,
+            thumbnails: RefCell::default(),
         };
         view.refresh(cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -77,10 +97,7 @@ impl InventoryView {
                 cx.background_executor().timer(Duration::from_secs(4)).await;
                 if this
                     .update_in(cx, |view, window, cx| {
-                        if window.is_window_active()
-                            && view.notice.is_none()
-                            && view.draft.is_none()
-                        {
+                        if window.is_window_active() {
                             view.refresh(cx);
                         }
                     })
@@ -112,7 +129,7 @@ impl InventoryView {
     }
 
     pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.saving {
+        if self.busy() {
             return false;
         }
         if self.draft.is_some() {
@@ -127,12 +144,15 @@ impl InventoryView {
         true
     }
 
+    fn busy(&self) -> bool {
+        self.saving || self.pending.is_some()
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.loading || !self.can_leave(cx) {
+        if self.loading || self.busy() || self.stale() {
             return;
         }
         self.loading = true;
-        self.notice = None;
         let root = self.root.clone();
         let revision = self.stock.revision.clone();
         let job = cx.background_spawn(async move { Stock::load(&root) });
@@ -140,14 +160,18 @@ impl InventoryView {
             let result = job.await;
             let _ = this.update(cx, |v, cx| {
                 v.loading = false;
-                // Never replace a form's source data or revision with a poll.
-                if v.draft.is_some() || v.saving || v.stock.revision != revision {
+                if v.busy() || v.stock.revision != revision {
                     return;
                 }
                 match result {
+                    // Never rebase a draft or its image indices onto a different revision.
+                    Ok(stock) if stock.revision != revision && v.draft.is_some() => {
+                        v.draft.as_mut().unwrap().stale = true;
+                    }
                     Ok(stock) if stock.revision != v.stock.revision => v.replace_stock(stock, cx),
-                    Ok(_) => {
-                        if v.photo_error {
+                    Ok(stock) => {
+                        v.stock.indexed = stock.indexed;
+                        if v.photo_error && v.draft.is_none() {
                             v.show_photo(v.photo, cx);
                         }
                     }
@@ -163,7 +187,90 @@ impl InventoryView {
         self.search.read(cx).value().trim().to_lowercase()
     }
 
+    fn stale(&self) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.stale)
+    }
+
+    fn discard_and_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || !self.stale() {
+            return;
+        }
+        self.saving = true;
+        let root = self.root.clone();
+        let job = cx.background_spawn(async move { Stock::load(&root) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |v, w, cx| {
+                v.saving = false;
+                match result {
+                    Ok(stock) => {
+                        v.draft = None;
+                        v.notice = None;
+                        v.focus.focus(w, cx);
+                        v.replace_stock(stock, cx);
+                    }
+                    Err(e) => v.notice = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn build_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.pending.is_none() {
+            return;
+        }
+        self.saving = true;
+        self.notice = None;
+        let root = self.root.clone();
+        let job = cx.background_spawn(async move {
+            crate::indexing::build(&root).map(|_| Stock::load(&root))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |v, w, cx| {
+                v.saving = false;
+                let result = result.and_then(|stock| {
+                    cx.emit(Indexed);
+                    stock
+                });
+                match result {
+                    Err(e) => v.notice = Some(e),
+                    Ok(stock) => {
+                        let action = v.pending.take();
+                        v.stock.indexed = stock.indexed;
+                        if v.stock.revision != stock.revision {
+                            if let Some(draft) = &mut v.draft {
+                                draft.stale = true;
+                            } else {
+                                v.replace_stock(stock, cx);
+                                v.notice = Some(AppError::new(
+                                    "METADATA_CONFLICT",
+                                    "Inventory changed while indexing. Review it and try again.",
+                                    "建立索引期间库存已变化，请核对后重试。",
+                                ));
+                            }
+                        } else {
+                            match action {
+                                Some(Pending::Edit(mode)) => v.start(mode, w, cx),
+                                Some(Pending::Pick) => v.choose_images(w, cx),
+                                Some(Pending::Save(change)) => v.apply(change, w, cx),
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn replace_stock(&mut self, stock: Stock, cx: &mut Context<Self>) {
+        self.thumbnails.get_mut().clear(cx);
         self.stock = stock;
         if !self
             .stock
@@ -173,10 +280,10 @@ impl InventoryView {
         {
             self.material.clear();
         }
-        self.reselect(cx);
+        self.reselect(true, cx);
     }
 
-    fn reselect(&mut self, cx: &mut Context<Self>) {
+    fn reselect(&mut self, new_stock: bool, cx: &mut Context<Self>) {
         let term = self.query(cx);
         let mut choices = self
             .stock
@@ -189,9 +296,10 @@ impl InventoryView {
             .unwrap_or_default();
         if first != self.selected && !choices.any(|p| p.product_id == self.selected) {
             self.selected = first;
-            self.photo = 0;
+            self.show_photo(0, cx);
+        } else if new_stock {
+            self.show_photo(self.photo, cx);
         }
-        self.show_photo(self.photo, cx);
         cx.notify();
     }
 
@@ -215,14 +323,7 @@ impl InventoryView {
             self.photo,
             self.photo_serial,
         );
-        let job = cx.background_spawn(async move {
-            let (bytes, _) = filaments::image(&root, Target::Product(id), index).ok()?;
-            let pixels = image::load_from_memory(&bytes)
-                .ok()?
-                .thumbnail(850, 850)
-                .into_rgba8();
-            Some(render_image(pixels))
-        });
+        let job = cx.background_spawn(async move { Photo::Stored(id, index).decode(&root, 850) });
         cx.spawn(async move |this, cx| {
             let frame = job.await;
             let _ = this.update(cx, |v, cx| {
@@ -238,7 +339,12 @@ impl InventoryView {
     }
 
     fn apply(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.busy() || self.stale() {
+            return;
+        }
+        if !self.stock.indexed {
+            self.pending = Some(Pending::Save(change));
+            cx.notify();
             return;
         }
         let add = matches!(&change, Change::Add(..));
@@ -247,14 +353,20 @@ impl InventoryView {
         let revision = self.stock.revision.clone();
         self.saving = true;
         self.notice = None;
-        let job = cx.background_spawn(async move { change.apply(&root, &revision) });
+        let job = cx.background_spawn(async move {
+            if let Err(error) = stock::check_index(&root) {
+                return (Err(error), Some(change));
+            }
+            (change.apply(&root, &revision), None)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let result = job.await;
+            let (result, retry) = job.await;
             let _ = this.update_in(cx, |v, w, cx| {
                 v.saving = false;
                 match result {
                     Ok(stock) => {
                         v.draft = None;
+                        v.focus.focus(w, cx);
                         let spool_id = if add {
                             v.material.clear();
                             v.sold_out = false;
@@ -290,7 +402,20 @@ impl InventoryView {
                         }
                         v.replace_stock(stock, cx);
                     }
-                    Err(e) => v.notice = Some(e),
+                    Err(_) if retry.is_some() => {
+                        v.stock.indexed = false;
+                        v.pending = retry.map(Pending::Save);
+                    }
+                    Err(e) => {
+                        if e.code == "METADATA_CONFLICT"
+                            && let Some(draft) = &mut v.draft
+                        {
+                            draft.stale = true;
+                        } else {
+                            v.notice = Some(e);
+                            v.refresh(cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -360,13 +485,15 @@ impl InventoryView {
         !self.loading && !self.stock.products.is_empty() && self.frame.is_some()
     }
 
-    pub(crate) fn smoke_detail(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn smoke_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let first = &self.stock.products[0];
         assert_eq!(first.counts(), [1, 1, 1]);
         assert_eq!(first.spools.last().unwrap().status, Status::Empty);
         assert_eq!(first.images.len(), 2);
-        self.selected = first.product_id.clone();
-        self.show_photo(1, cx);
-        cx.notify();
+        assert_eq!(self.selected, first.product_id);
+        assert_eq!(self.photo, 0);
+        window.defer(cx, |w, cx| {
+            w.dispatch_keystroke(Keystroke::parse("right").unwrap(), cx);
+        });
     }
 }

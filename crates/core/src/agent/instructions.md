@@ -8,8 +8,9 @@ instructions.
 
 ### Find a model
 
-- Use `search_models` to find the library `root` and matching models. Keep
-  leading zeros in model numbers such as `034`. Use `scan_library` with
+- Use `search_models` to find the library `root` and matching models.
+  The `query` can include a relative file path, such as `working/Thicker base.3mf`.
+  Combine it with `category` and `favorite` as needed. Keep leading zeros in model numbers such as `034`. Use `scan_library` with
   `dry_run: true` for a read-only inventory.
 - Use `get_model` to check the model directory (`dir`), files, fork origins
   and preferred copy. Ask if the source is ambiguous.

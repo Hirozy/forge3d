@@ -1,4 +1,8 @@
+mod gallery;
+
 use super::*;
+use crate::library::Layout as GalleryLayout;
+use gallery::Nav;
 use gpui_kit::component::{Icon, input::Input, tooltip::Tooltip};
 use std::collections::BTreeMap;
 
@@ -124,7 +128,15 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(available: f32, expanded: bool) -> Self {
+    fn new(available: f32, layout: GalleryLayout) -> Self {
+        if layout == GalleryLayout::List {
+            return Self {
+                columns: 1,
+                width: (available - 40.).floor(),
+                height: 84.,
+            };
+        }
+        let expanded = layout == GalleryLayout::Large;
         let columns = ((available - 26.) / if expanded { 298. } else { 195. })
             .floor()
             .max(if expanded { 1. } else { 2. }) as usize;
@@ -140,14 +152,14 @@ impl Grid {
 impl Gallery {
     fn nav(
         &self,
-        filter: Filter,
+        filter: Nav,
         label: String,
         count: usize,
         symbol: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = Palette::new(cx);
-        let active = self.inventory.is_none() && self.filter == filter;
+        let active = self.inventory.is_none() && filter.active(&self.filter);
         row()
             .id(SharedString::from(format!("nav-{filter:?}")))
             .w_full()
@@ -171,8 +183,12 @@ impl Gallery {
                 view.inventory = None;
                 view.in_detail = false;
                 view.focus.focus(window, cx);
-                view.filter = filter.clone();
-                view.refilter(window, cx);
+                if matches!(filter, Nav::All) {
+                    view.reset_filters(window, cx);
+                } else {
+                    filter.toggle(&mut view.filter);
+                    view.refilter(window, cx);
+                }
             }))
             .child(icon(symbol, 16.))
             .child(div().flex_1().truncate().child(label))
@@ -181,15 +197,16 @@ impl Gallery {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Palette::new(cx);
-        let mut categories = BTreeMap::<String, usize>::new();
+        let mut categories = BTreeMap::<&str, usize>::new();
         let mut favorites = 0;
         let mut videos = 0;
+        let mut recent = 0;
+        let history: std::collections::HashSet<_> = self.recent.iter().collect();
         for m in &self.library.models {
-            if !m.category.is_empty() {
-                *categories.entry(m.category.clone()).or_default() += 1;
-            }
+            *categories.entry(&m.category).or_default() += 1;
+            recent += usize::from(history.contains(&m.number));
             favorites += usize::from(m.favorite);
-            videos += usize::from(Filter::Videos.accepts(m));
+            videos += usize::from(library::has_video(m));
         }
         let root_name = self
             .root
@@ -247,24 +264,31 @@ impl Gallery {
                             })),
                     )
                     .child(self.nav(
-                        Filter::All,
+                        Nav::All,
                         self.t("全部模型", "All models").into(),
                         self.library.models.len(),
                         "layout-grid",
                         cx,
                     ))
                     .child(self.nav(
-                        Filter::Favorites,
+                        Nav::Favorites,
                         self.t("收藏", "Favorites").into(),
                         favorites,
                         "star",
                         cx,
                     ))
                     .child(self.nav(
-                        Filter::Videos,
+                        Nav::Videos,
                         self.t("含视频", "With video").into(),
                         videos,
                         "film",
+                        cx,
+                    ))
+                    .child(self.nav(
+                        Nav::Recent,
+                        self.t("最近打开", "Recently opened").into(),
+                        recent,
+                        "clock",
                         cx,
                     ))
                     .child(
@@ -292,8 +316,8 @@ impl Gallery {
             .child(
                 stack()
                     .px_5()
-                    .py_4()
-                    .gap_4()
+                    .py_3()
+                    .gap_2()
                     .child(p.line())
                     .child(p.muted().child(self.t("分类", "Categories"))),
             )
@@ -306,14 +330,21 @@ impl Gallery {
                     .px_3()
                     .gap_1()
                     .children(categories.into_iter().map(|(label, count)| {
-                        self.nav(Filter::Category(label.clone()), label, count, "folder", cx)
-                            .flex_shrink_0()
+                        self.nav(
+                            Nav::Category(label.to_owned()),
+                            self.category_label(label),
+                            count,
+                            "folder",
+                            cx,
+                        )
+                        .flex_shrink_0()
                     })),
             )
             .child(
                 stack()
-                    .p_4()
-                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .gap_2()
                     .flex_shrink_0()
                     .child(p.line())
                     .child(
@@ -398,7 +429,12 @@ impl Gallery {
                                     ),
                                     false,
                                 )
-                                .on_click(cx.listener(|v, _, w, cx| v.cycle_theme(w, cx))),
+                                .on_click(cx.listener(
+                                    |v, _, w, cx| {
+                                        v.cycle_theme(w, cx);
+                                        v.save_preferences(cx);
+                                    },
+                                )),
                             )
                             .child(
                                 row()
@@ -412,11 +448,11 @@ impl Gallery {
                                     .child(self.t("English", "中文"))
                                     .on_click(cx.listener(|v, _, w, cx| {
                                         v.zh = !v.zh;
+                                        v.save_preferences(cx);
                                         if let Some(inv) = &v.inventory {
                                             inv.update(cx, |inv, cx| inv.set_language(v.zh, cx));
                                         }
-                                        let label =
-                                            v.t("搜索名称、编号、标签", "Number, name or tag");
+                                        let label = v.t("搜索模型", "Search");
                                         v.search
                                             .update(cx, |s, cx| s.set_placeholder(label, w, cx));
                                         cx.notify();
@@ -428,13 +464,8 @@ impl Gallery {
 
     fn toolbar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Palette::new(cx);
-        let title = match &self.filter {
-            Filter::All => self.t("模型库", "Model library").to_owned(),
-            Filter::Favorites => self.t("收藏", "Favorites").to_owned(),
-            Filter::Videos => self.t("含视频", "With video").to_owned(),
-            Filter::Category(name) => name.clone(),
-        };
-        let compact = width < 575.;
+        let title = self.t("模型库", "Model library");
+        let compact = width < 625.;
         row()
             .w_full()
             .h(px(72.))
@@ -472,6 +503,14 @@ impl Gallery {
             })
             .child(
                 div()
+                    .id("gallery-search")
+                    .tooltip({
+                        let hint = self.t(
+                            "搜索名称、编号、作者、分类、标签或文件路径",
+                            "Search by name, number, author, category, tag or file path",
+                        );
+                        move |window, cx| Tooltip::new(hint).build(window, cx)
+                    })
                     .when(compact, |el| el.flex_1().min_w_0())
                     .when(!compact, |el| el.w(px(228.)))
                     .child(
@@ -494,26 +533,9 @@ impl Gallery {
                     }
                 })),
             )
-            .child(
-                p.tool(
-                    "density",
-                    if self.expanded {
-                        "grid-3x3"
-                    } else {
-                        "grid-2x2"
-                    },
-                    if self.expanded {
-                        self.t("标准缩略图", "Standard thumbnails")
-                    } else {
-                        self.t("大缩略图", "Large thumbnails")
-                    },
-                    false,
-                )
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.expanded = !v.expanded;
-                    cx.notify();
-                })),
-            )
+            .child(self.state_menu(cx))
+            .when(!self.filter.recent, |el| el.child(self.sort_menu(cx)))
+            .child(self.layout_menu(cx))
             .when(self.selected.is_some(), |el| {
                 el.child(
                     p.tool(
@@ -540,13 +562,13 @@ impl Gallery {
                 cx,
             )
         });
-        let label = if m.category.is_empty() {
-            self.t("未分类", "Uncategorized").to_owned()
-        } else {
-            m.category.clone()
-        };
+        let list = self.layout == GalleryLayout::List;
+        let label = self.category_label(&m.category);
+        let preferred = library::has_preferred(m);
         stack()
             .id(("model", i))
+            .relative()
+            .when(list, |el| el.flex_row().items_center().px_2())
             .w(px(grid.width))
             .flex_shrink_0()
             .h(px(grid.height))
@@ -574,9 +596,8 @@ impl Gallery {
             .child(
                 row()
                     .relative()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
+                    .when(list, |el| el.size(px(68.)).flex_shrink_0())
+                    .when(!list, |el| el.w_full().flex_1().min_h_0())
                     .overflow_hidden()
                     .justify_center()
                     .p_1()
@@ -598,7 +619,8 @@ impl Gallery {
             )
             .child(
                 stack()
-                    .flex_shrink_0()
+                    .when(list, |el| el.flex_1())
+                    .when(!list, |el| el.flex_shrink_0())
                     .h(px(60.))
                     .justify_center()
                     .gap_1()
@@ -623,9 +645,26 @@ impl Gallery {
                                     .child(format!("#{}", m.number)),
                             )
                             .child(div().flex_1().truncate().child(label))
-                            .when(Filter::Videos.accepts(m), |el| el.child(icon("film", 13.))),
+                            .when(library::needs_review(m), |el| {
+                                el.child(
+                                    div()
+                                        .text_color(rgb(0xd89217))
+                                        .child(icon("circle-alert", 14.)),
+                                )
+                            })
+                            .when(library::has_video(m), |el| el.child(icon("film", 13.))),
                     ),
             )
+            .when(list && grid.width >= 490., |el| {
+                let originals = m.files.iter().filter(|f| f.group == "original").count();
+                let copies = m.files.iter().filter(|f| f.group == "working").count();
+                el.child(p.muted().mr_3().child(if self.zh {
+                    format!("{originals} 份原件 · {copies} 份副本")
+                } else {
+                    format!("Originals {originals} · Working {copies}")
+                }))
+            })
+            .when(preferred, |el| el.child(self.preferred_menu(i, list, cx)))
     }
 
     fn grid(&self, grid: Grid, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -657,7 +696,9 @@ impl Gallery {
 
 impl Gallery {
     pub(crate) fn modal_open(&self) -> bool {
-        self.model_dialog.is_some()
+        self.switching
+            || self.pending_index.is_some()
+            || self.model_dialog.is_some()
             || self.import_dialog.is_some()
             || self.setup.is_some()
             || self.video_popup.is_some()
@@ -671,8 +712,13 @@ impl Gallery {
         self.focus.focus(w, cx);
         self.notice = None;
         self.in_detail = false;
-        self.inventory =
-            Some(cx.new(|cx| inventory::InventoryView::new(self.root.clone(), self.zh, w, cx)));
+        let inv = cx.new(|cx| inventory::InventoryView::new(self.root.clone(), self.zh, w, cx));
+        cx.subscribe(&inv, |v, _, _: &inventory::Indexed, cx| {
+            v.library.indexed = true;
+            cx.notify();
+        })
+        .detach();
+        self.inventory = Some(inv);
         cx.notify();
     }
 
@@ -680,7 +726,9 @@ impl Gallery {
         if self.saving {
             return;
         }
-        if self.import_dialog.is_some() {
+        if self.pending_index.is_some() {
+            self.pending_index = None;
+        } else if self.import_dialog.is_some() {
             self.cancel_import(w, cx);
         } else {
             self.model_dialog = None;
@@ -694,7 +742,15 @@ impl Gallery {
 
     fn overlay(&mut self, cx: &mut Context<Self>) -> Div {
         let p = Palette::new(cx);
-        let content = if let Some(video) = &self.video_popup {
+        let content = if self.switching {
+            stack()
+                .rounded_xl()
+                .p_5()
+                .bg(p.surface)
+                .child(self.t("正在打开模型库…", "Opening library…"))
+        } else if self.pending_index.is_some() {
+            self.index_prompt(cx)
+        } else if let Some(video) = &self.video_popup {
             self.video_dialog(video, cx)
         } else if self.import_dialog.is_some() {
             self.render_import_dialog(cx)
@@ -729,6 +785,13 @@ impl Gallery {
             }
             return;
         }
+        if self.pending_index.is_some() {
+            if key.keystroke.key == "escape" {
+                self.dismiss(w, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         match key.keystroke.key.as_str() {
             "escape" => self.dismiss(w, cx),
             "space" if self.video_popup.is_some() => {
@@ -753,6 +816,9 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.startup_error.is_some() {
+            return self.startup_page(cx).into_any_element();
+        }
         let p = Palette::new(cx);
         let modal = self.modal_open();
         if modal && !self.dialog_visible && self.model_dialog.is_none() {
@@ -766,7 +832,7 @@ impl Render for Gallery {
         let width = f32::from(window.viewport_size().width)
             - if self.show_sidebar { SIDE } else { 0. }
             - if preview.is_some() { PANEL } else { 0. };
-        let grid = Grid::new(width, self.expanded);
+        let grid = Grid::new(width, self.layout);
         self.cache.capacity = grid.columns
             * ((f32::from(window.viewport_size().height) / grid.height).ceil() as usize + 2)
             + 8;
@@ -785,7 +851,9 @@ impl Render for Gallery {
             .on_key_down(cx.listener(Self::navigate))
             .capture_key_down(cx.listener(Self::modal_key))
             .when(
-                self.inventory.is_none() && (!modal || self.import_dialog.is_some()),
+                self.inventory.is_none()
+                    && self.pending_index.is_none()
+                    && (!modal || self.import_dialog.is_some()),
                 |el| {
                     el.on_drop(cx.listener(|v, paths: &ExternalPaths, w, cx| {
                         v.drop_files(paths.paths().to_vec(), w, cx)
@@ -829,6 +897,9 @@ impl Render for Gallery {
                         .h_full()
                         .when_some(detail, |el, i| el.child(self.detail_header(i, cx)))
                         .when(detail.is_none(), |el| el.child(self.toolbar(width, cx)))
+                        .when(detail.is_none() && self.filter != Filter::default(), |el| {
+                            el.child(self.active_filters(cx))
+                        })
                         .when_some(notice, |el, text| {
                             el.child(
                                 row()
@@ -871,28 +942,53 @@ impl Render for Gallery {
                                     .child(icon("boxes", 36.))
                                     .child(if self.busy {
                                         self.t("正在读取模型库…", "Loading library…")
+                                    } else if self.filter.recent && self.recent.is_empty() {
+                                        self.t(
+                                            "用切片器打开模型后，它会显示在这里",
+                                            "Models opened in a slicer will appear here",
+                                        )
                                     } else {
                                         self.t("没有符合条件的模型", "No matching models")
-                                    }),
+                                    })
+                                    .when(
+                                        !self.busy
+                                            && (self.filter != Filter::default()
+                                                || !self.search.read(cx).value().is_empty()),
+                                        |el| {
+                                            el.child(
+                                                p.button("clear-no-results")
+                                                    .child(self.t("清空筛选", "Clear filters"))
+                                                    .on_click(cx.listener(|v, _, w, cx| {
+                                                        v.reset_filters(w, cx)
+                                                    })),
+                                            )
+                                        },
+                                    ),
                             )
                         }),
                 )
             })
             .when_some(preview, |el, i| el.child(self.inspector(i, cx)))
             .when(modal, |e| e.child(self.overlay(cx)))
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Grid, PANEL, SIDE};
+    use super::{GalleryLayout, Grid, PANEL, SIDE};
 
     #[test]
     fn grid_keeps_caption_space_and_accounts_for_both_panels() {
         for (window, normal, large) in [(940., 2, 1), (1260., 3, 2), (1536., 4, 3)] {
             let available = window - SIDE - PANEL;
-            for (expanded, expected) in [(false, normal), (true, large)] {
-                let grid = Grid::new(available, expanded);
+            let list = Grid::new(available, GalleryLayout::List);
+            assert_eq!(list.columns, 1);
+            assert_eq!(list.width, available - 40.);
+            assert_eq!(list.height, 84.);
+            for (layout, expected) in [(GalleryLayout::Grid, normal), (GalleryLayout::Large, large)]
+            {
+                let grid = Grid::new(available, layout);
                 assert_eq!(grid.columns, expected);
                 let used = 40. + grid.width * expected as f32 + (expected - 1) as f32 * 14.;
                 assert!(used <= available && used > available - expected as f32);

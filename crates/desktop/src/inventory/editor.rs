@@ -1,4 +1,8 @@
+mod pictures;
+
 use super::*;
+use chrono::Local;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
@@ -23,11 +27,44 @@ enum Field {
     Date,
 }
 
+impl Field {
+    fn suggestion(self, product: &Product) -> Option<&str> {
+        match self {
+            Self::Brand => Some(&product.brand),
+            Self::Material => Some(&product.material),
+            Self::Color => Some(&product.color),
+            Self::Code => Some(&product.code),
+            _ => None,
+        }
+    }
+
+    fn suggestions(self, products: &[Product], term: &str) -> Vec<String> {
+        let term = term.trim().to_lowercase();
+        let mut options = BTreeMap::new();
+        for value in products.iter().filter_map(|p| self.suggestion(p)) {
+            let folded = value.to_lowercase();
+            if !value.is_empty() && folded.contains(&term) {
+                // Core treats product codes as case sensitive, including leading zeroes.
+                let key = if self == Self::Code {
+                    value.to_owned()
+                } else {
+                    folded
+                };
+                options.entry(key).or_insert(value);
+            }
+        }
+        options.into_values().take(5).map(str::to_owned).collect()
+    }
+}
+
 pub(super) struct Draft {
     mode: Mode,
     fields: Vec<(Field, Entity<InputState>)>,
     status: Status,
     images: Vec<PathBuf>,
+    removed: BTreeSet<usize>,
+    page: usize,
+    pub(super) stale: bool,
 }
 
 impl Draft {
@@ -40,6 +77,25 @@ impl Draft {
         let mut fields = Vec::new();
         let mut add = |field, value: String| {
             let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            cx.subscribe_in(&input, window, move |view, input, event, w, cx| {
+                let Some(draft) = &view.draft else { return };
+                if draft.input(field) != Some(input) {
+                    return;
+                }
+                if field == Field::Grams
+                    && matches!(event, InputEvent::Change)
+                    && let Some(date) = draft.input(Field::Date)
+                {
+                    let value = if input.read(cx).value().trim().is_empty() {
+                        String::new()
+                    } else {
+                        Local::now().date_naive().to_string()
+                    };
+                    date.update(cx, |s, cx| s.set_value(value, w, cx));
+                }
+                cx.notify();
+            })
+            .detach();
             fields.push((field, input));
         };
         let mut status = Status::Unopened;
@@ -94,17 +150,48 @@ impl Draft {
             fields,
             status,
             images: Vec::new(),
+            removed: BTreeSet::new(),
+            page: 0,
+            stale: false,
         }
     }
 
+    fn input(&self, field: Field) -> Option<&Entity<InputState>> {
+        self.fields
+            .iter()
+            .find(|(k, _)| *k == field)
+            .map(|(_, input)| input)
+    }
+
+    fn text(&self, field: Field, cx: &App) -> String {
+        self.input(field)
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    fn shared_product<'a>(
+        &self,
+        stock: &'a Stock,
+        selected: &str,
+        cx: &App,
+    ) -> Option<&'a Product> {
+        if !matches!(self.mode, Mode::Add) {
+            return stock.product(selected);
+        }
+        let brand = self.text(Field::Brand, cx).to_lowercase();
+        let material = self.text(Field::Material, cx).to_lowercase();
+        let color = self.text(Field::Color, cx).to_lowercase();
+        let code = self.text(Field::Code, cx);
+        stock.products.iter().find(|p| {
+            p.brand.to_lowercase() == brand
+                && p.material.to_lowercase() == material
+                && p.color.to_lowercase() == color
+                && p.code == code
+        })
+    }
+
     fn request(&self, product: Option<&Product>, cx: &App) -> CoreResult<Change> {
-        let get = |field| {
-            self.fields
-                .iter()
-                .find(|(k, _)| *k == field)
-                .map(|(_, input)| input.read(cx).value().trim().to_owned())
-                .unwrap_or_default()
-        };
+        let get = |field| self.text(field, cx);
         let label = || {
             json!({
                 "brand":get(Field::Brand), "material":get(Field::Material),
@@ -136,7 +223,11 @@ impl Draft {
                 data["price"] = json!(stock::price(&get(Field::Price))?);
                 Change::Add(data, self.images.clone())
             }
-            Mode::Product => Change::Edit(target()?, label(), self.images.clone()),
+            Mode::Product => {
+                let mut data = label();
+                data["remove_image_indices"] = json!(self.removed);
+                Change::Edit(target()?, data, self.images.clone())
+            }
             Mode::Spool(id) => Change::Edit(
                 Target::Spool(id),
                 json!({
@@ -160,71 +251,43 @@ impl InventoryView {
         if !self.can_leave(cx) || self.stock.revision.is_empty() {
             return;
         }
-        if let Err(error) = stock::check_index(&self.root) {
-            self.notice = Some(error);
+        if !self.stock.indexed {
+            self.pending = Some(Pending::Edit(mode));
+            cx.notify();
+            return;
+        }
+        let product = self.stock.product(&self.selected);
+        let exists = match mode {
+            Mode::Add => true,
+            Mode::Spool(id) | Mode::DeleteSpool(id) => {
+                product.is_some_and(|p| p.spools.iter().any(|s| s.id == id))
+            }
+            Mode::RemovePhoto(i) => product.is_some_and(|p| i < p.images.len()),
+            _ => product.is_some(),
+        };
+        if !exists {
+            self.notice = Some(AppError::new(
+                "NOT_FOUND",
+                "This selection is no longer in inventory.",
+                "所选项目已不在库存中，请重新选择。",
+            ));
             cx.notify();
             return;
         }
         self.notice = None;
-        self.draft = Some(Draft::new(
-            mode,
-            self.stock.product(&self.selected),
-            window,
-            cx,
-        ));
-        cx.notify();
-    }
-
-    pub(super) fn choose_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
-            return;
+        self.draft = Some(Draft::new(mode, product, window, cx));
+        if let Some((_, input)) = self.draft.as_ref().and_then(|d| d.fields.first()) {
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
         }
-        if let Err(error) = stock::check_index(&self.root) {
-            self.notice = Some(error);
-            cx.notify();
-            return;
-        }
-        let dialog = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(self.t("添加示例图", "Add samples").into()),
-        });
-        self.saving = true;
-        let product = self.selected.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let paths = dialog.await;
-            let _ = this.update_in(cx, |v, w, cx| {
-                v.saving = false;
-                match paths {
-                    Ok(Ok(Some(paths))) if !paths.is_empty() => {
-                        if let Some(draft) = &mut v.draft {
-                            draft.images.extend(paths);
-                        } else if v.selected == product {
-                            v.apply(
-                                Change::Edit(Target::Product(product), json!({}), paths),
-                                w,
-                                cx,
-                            );
-                        }
-                    }
-                    Ok(Ok(_)) => {}
-                    _ => {
-                        v.notice = Some(AppError::new(
-                            "PICKER_ERROR",
-                            "Could not open the file picker.",
-                            "无法打开文件选择器。",
-                        ))
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
         cx.notify();
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || self.stale() {
+            return;
+        }
         let Some(draft) = &self.draft else {
             return;
         };
@@ -237,7 +300,57 @@ impl InventoryView {
         }
     }
 
-    pub(super) fn editor(&self, draft: &Draft, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn suggestions(
+        &self,
+        field: Field,
+        input: &Entity<InputState>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let values = field.suggestions(&self.stock.products, &input.read(cx).value());
+        if values.is_empty() {
+            return None;
+        }
+        Some(
+            row()
+                .id(("suggestions", field as usize))
+                .gap_1()
+                .overflow_x_scroll()
+                .children(values.into_iter().enumerate().map(|(i, value)| {
+                    let input = input.clone();
+                    row()
+                        .id(("suggestion", i))
+                        .rounded_md()
+                        .px_2()
+                        .h(px(24.))
+                        .bg(p.canvas)
+                        .text_color(p.accent)
+                        .text_size(px(12.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.tint))
+                        .child(div().max_w(px(156.)).truncate().child(value.clone()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _, w, cx| {
+                                w.prevent_default();
+                                if !v.busy() {
+                                    input.update(cx, |s, cx| s.replace_all(value.clone(), w, cx));
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                })),
+        )
+    }
+
+    pub(super) fn editor(
+        &self,
+        draft: &Draft,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let t = |zh, en| self.t(zh, en);
         let delete = matches!(
             draft.mode,
@@ -284,12 +397,23 @@ impl InventoryView {
                 "This will be removed from the shared gallery.",
             ),
             Mode::Spool(_) => t(
-                "请填写实际称重值。清空净重和日期可移除称重记录。",
-                "Use the actual net weight. Clear both weight and date to remove the reading.",
+                "修改净重后日期默认为今天，可手动调整。清空净重可移除记录。",
+                "Changing the weight sets today’s date. Adjust it as needed, or clear the weight to remove the reading.",
             ),
             _ => t("新入库的料卷默认为未开封。", "New spools start sealed."),
         };
         form = form.child(p.muted().child(hint));
+        if let Mode::RemovePhoto(i) = draft.mode
+            && self.photo == i
+            && let Some(frame) = &self.frame
+        {
+            form = form.child(
+                img(frame.clone())
+                    .w_full()
+                    .h(px(160.))
+                    .object_fit(ObjectFit::Contain),
+            );
+        }
         if matches!(draft.mode, Mode::Spool(_)) {
             form = form.child(
                 row().gap_1().children(
@@ -310,7 +434,7 @@ impl InventoryView {
                                 .text_size(px(13.))
                                 .child(self.status(status))
                                 .on_click(cx.listener(move |v, _, _, cx| {
-                                    if !v.saving
+                                    if !v.busy()
                                         && let Some(d) = &mut v.draft
                                     {
                                         d.status = status;
@@ -332,45 +456,21 @@ impl InventoryView {
                 Field::Grams => t("实测净重（克）", "Net weight (grams)"),
                 Field::Date => t("称重日期  YYYY-MM-DD", "Weighed on  YYYY-MM-DD"),
             };
+            let readonly =
+                self.busy() || (*field == Field::Date && draft.text(Field::Grams, cx).is_empty());
+            let suggestions = (!readonly && input.read(cx).focus_handle(cx).is_focused(window))
+                .then(|| self.suggestions(*field, input, p, cx))
+                .flatten();
             form = form.child(
                 stack()
                     .gap_1()
                     .child(p.muted().child(label))
-                    .child(Input::new(input).aria_label(label).readonly(self.saving)),
+                    .child(Input::new(input).aria_label(label).readonly(readonly))
+                    .when_some(suggestions, |el, options| el.child(options)),
             );
         }
         if matches!(draft.mode, Mode::Add | Mode::Product) {
-            form = form.child(
-                row()
-                    .gap_2()
-                    .child(
-                        p.button("stock-pick")
-                            .child(icon("image-plus", 15.))
-                            .child(t("添加示例图", "Add samples"))
-                            .on_click(cx.listener(|v, _, w, cx| v.choose_images(w, cx))),
-                    )
-                    .when(!draft.images.is_empty(), |el| {
-                        el.child(p.muted().child(format!("+{}", draft.images.len())))
-                            .child(
-                                p.tool(
-                                    "stock-clear",
-                                    "x",
-                                    t("清空已选图片", "Clear selection"),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |v, _, _, cx| {
-                                        if !v.saving
-                                            && let Some(d) = &mut v.draft
-                                        {
-                                            d.images.clear();
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            )
-                    }),
-            );
+            form = form.child(self.image_editor(draft, p, cx));
         }
         form.child(p.line()).child(
             row()
@@ -379,9 +479,11 @@ impl InventoryView {
                 .child(
                     p.button("stock-cancel")
                         .child(t("取消", "Cancel"))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            if !v.saving {
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            if !v.busy() {
+                                v.focus.focus(w, cx);
                                 v.draft = None;
+                                v.thumbnails.get_mut().forget_picked(cx);
                                 v.notice = None;
                                 v.refresh(cx);
                                 cx.notify();
@@ -391,7 +493,7 @@ impl InventoryView {
                 .child(
                     primary("stock-submit")
                         .when(delete, |b| b.bg(rgb(0xbe3947)))
-                        .when(self.saving, |b| b.opacity(0.5))
+                        .when(self.busy() || draft.stale, |b| b.opacity(0.5))
                         .child(if delete {
                             t("确认移除", "Confirm removal")
                         } else {
@@ -400,5 +502,93 @@ impl InventoryView {
                         .on_click(cx.listener(|v, _, w, cx| v.submit(w, cx))),
                 ),
         )
+    }
+}
+
+#[cfg(feature = "smoke")]
+impl InventoryView {
+    pub(crate) fn smoke_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        assert_eq!(self.photo, 1);
+        self.start(Mode::Spool(2), w, cx);
+        let draft = self.draft.as_ref().unwrap();
+        assert_eq!(draft.text(Field::Date, cx), "2025-01-02");
+        let grams = draft.input(Field::Grams).unwrap().clone();
+        w.defer(cx, move |w, cx| {
+            grams.update(cx, |s, cx| s.replace_all("390", w, cx));
+        });
+    }
+
+    pub(crate) fn smoke_edited(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.draft.as_ref().unwrap();
+        assert_eq!(
+            draft.text(Field::Date, cx),
+            Local::now().date_naive().to_string()
+        );
+        draft.input(Field::Date).unwrap().update(cx, |s, cx| {
+            s.set_value("2025-01-03", w, cx);
+        });
+        let Change::Edit(Target::Spool(2), data, _) = draft.request(None, cx).unwrap() else {
+            panic!("missing spool edit")
+        };
+        assert_eq!(
+            data["measurement"],
+            json!({"grams":390,"date":"2025-01-03"})
+        );
+        self.draft = None;
+        self.start(Mode::Product, w, cx);
+        let draft = self.draft.as_mut().unwrap();
+        draft.removed.extend([1, 0]);
+        draft
+            .images
+            .push(self.root.join("001.Spiral Vase/assets/Detail.png"));
+        let Change::Edit(Target::Product(_), data, photos) = draft
+            .request(self.stock.product(&self.selected), cx)
+            .unwrap()
+        else {
+            panic!("missing product edit")
+        };
+        assert_eq!(data["remove_image_indices"], json!([0, 1]));
+        assert_eq!(photos.len(), 1);
+        draft.stale = true;
+        self.submit(w, cx);
+        assert!(!self.saving && self.draft.is_some());
+        self.draft = None;
+        self.focus.focus(w, cx);
+        cx.notify();
+        println!("PASS filament weighing date, shared photo edits and stale draft protection");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Field, Product};
+
+    #[test]
+    fn suggestions_filter_deduplicate_and_preserve_case_sensitive_codes() {
+        let products = [
+            ("Maker", "PLA", "007A"),
+            ("maker", "PLA Silk", "007a"),
+            ("Studio", "PETG", ""),
+        ]
+        .map(|(brand, material, code)| Product {
+            product_id: String::new(),
+            brand: brand.into(),
+            material: material.into(),
+            code: code.into(),
+            color: "浅绿色".into(),
+            images: vec![],
+            spools: vec![],
+        });
+        assert_eq!(Field::Brand.suggestions(&products, "mAK"), ["Maker"]);
+        assert_eq!(Field::Color.suggestions(&products, "绿"), ["浅绿色"]);
+        assert_eq!(
+            Field::Material.suggestions(&products, "pla"),
+            ["PLA", "PLA Silk"]
+        );
+        assert_eq!(
+            Field::Code.suggestions(&products, " 007 "),
+            ["007A", "007a"]
+        );
+        assert!(Field::Price.suggestions(&products, "").is_empty());
     }
 }

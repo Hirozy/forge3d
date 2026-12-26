@@ -70,9 +70,11 @@ local library data out of Git.
   `cargo fmt --all -- --check`, `cargo test --workspace --locked`,
   `cargo clippy --workspace --locked --all-targets -- -D warnings` and
   `cargo clippy --locked -p forge3d --all-targets --features smoke -- -D warnings`.
-- For UI changes run `make smoke` with Python 3 and FFmpeg with libx264.
-  On Windows use `cargo build --locked -p forge3d --features smoke --target-dir target/smoke`
-  and `python crates/desktop/smoke.py target/smoke/debug/forge3d.exe`.
+- For UI changes run `make smoke` with Python 3 and FFmpeg with libx264 and AAC.
+  On Windows run `cargo build --locked -p forge3d`, then
+  `cargo build --locked -p forge3d --features smoke --target-dir target/smoke`
+  and `python -B crates/desktop/smoke.py target/smoke/debug/forge3d.exe target/debug/forge3d.exe`
+  to check both desktop and MCP writes in the same temporary library.
   Keep the smoke driver separate from the regular application.
 - Check platform-specific behavior on the affected OS when available. Report
   what was tested and any gaps. CI covers macOS and Windows in

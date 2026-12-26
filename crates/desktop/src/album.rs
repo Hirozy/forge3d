@@ -17,6 +17,7 @@ struct Slide {
 pub(crate) enum Lightbox {
     Album,
     Attachments(usize),
+    Plates { file: usize, index: usize },
 }
 
 // Grid order is independent of the chosen cover and embedded project photos.
@@ -96,9 +97,32 @@ impl Gallery {
         cx.notify();
     }
 
+    pub(crate) fn open_plates(
+        &mut self,
+        i: usize,
+        file: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.in_detail
+            || self.saving
+            || self.modal_open()
+            || self.selected != Some(i)
+            || !self.library.models[i]
+                .files
+                .get(file)
+                .is_some_and(|f| f.project() && !f.plates.is_empty())
+        {
+            return;
+        }
+        self.lightbox = Some(Lightbox::Plates { file, index: 0 });
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
     fn photo_index(&mut self) -> &mut usize {
         match &mut self.lightbox {
-            Some(Lightbox::Attachments(index)) => index,
+            Some(Lightbox::Attachments(index) | Lightbox::Plates { index, .. }) => index,
             _ => &mut self.slide,
         }
     }
@@ -106,10 +130,12 @@ impl Gallery {
     pub(crate) fn step_photo(&mut self, step: isize, cx: &mut Context<Self>) {
         let Some(i) = self.selected else { return };
         let model = &self.library.models[i];
-        let count = if matches!(self.lightbox, Some(Lightbox::Attachments(_))) {
-            model.files.iter().filter(|f| f.group == "image").count()
-        } else {
-            slides(model, self.file).len()
+        let count = match self.lightbox {
+            Some(Lightbox::Attachments(_)) => {
+                model.files.iter().filter(|f| f.group == "image").count()
+            }
+            Some(Lightbox::Plates { file, .. }) => model.files[file].plates.len(),
+            _ => slides(model, self.file).len(),
         };
         if count > 0 {
             let index = self.photo_index();
@@ -130,6 +156,18 @@ impl Gallery {
         // The inline preview stays mounted below the popup and keeps its own slide.
         let (list, index) = match self.lightbox {
             Some(Lightbox::Attachments(index)) if full => (attachments(m), index),
+            Some(Lightbox::Plates { file, index }) if full => (
+                m.files[file]
+                    .plates
+                    .iter()
+                    .map(|&number| Slide {
+                        file,
+                        kind: "plate",
+                        number,
+                    })
+                    .collect(),
+                index,
+            ),
             _ => (slides(m, self.file), self.slide),
         };
         let current = if index < list.len() { index } else { 0 };
@@ -161,7 +199,6 @@ impl Gallery {
         let can_set = self.in_detail
             && (!full || slide.kind == "asset")
             && matches!(image, Thumbnail::Ready(..))
-            && self.library.indexed
             && !m.read_only
             && matches!(slide.kind, "cover" | "asset");
         let reset = m.cover == f.path;

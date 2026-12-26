@@ -1,5 +1,5 @@
 //! Decode only visible tiles, off the UI thread. Eviction also frees GPU atlas entries.
-use crate::{Gallery, video::Decoder};
+use crate::{Gallery, video::playback};
 use forge3d_core::{FileEntry, Model};
 use gpui_kit::{App, AppContext, Context, RenderImage};
 use image::{Frame, ImageReader, RgbaImage};
@@ -54,7 +54,7 @@ fn decode(root: &Path, model: &Model, f: &FileEntry, src: Source) -> Option<Prev
     let max_side = src.side;
     if src == Source::VIDEO {
         let handle = forge3d_core::image::open_asset(root, model, f).ok()?;
-        let (pixels, duration) = Decoder::poster(handle, max_side).ok()?;
+        let (pixels, duration) = playback::poster(handle, max_side)?;
         return Some(Preview {
             image: render_image(pixels),
             duration: Some(duration),

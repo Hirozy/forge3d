@@ -100,6 +100,7 @@ impl Gallery {
         if self.inventory.is_some() || self.selected.is_none() || !self.can_leave(cx) {
             return;
         }
+        self.overview_scroll = ScrollHandle::new();
         self.in_detail = true;
         self.focus.focus(window, cx);
         cx.notify();
@@ -118,9 +119,14 @@ impl Gallery {
         let p = Palette::new(cx);
         let m = &self.library.models[i];
         let zh = self.zh;
+        let project_author = self.in_detail
+            && self
+                .file
+                .or_else(|| library::cover(m))
+                .is_some_and(|j| m.files[j].project() && m.files[j].author == m.author);
         stack()
             .gap_2()
-            .when(!m.author.is_empty(), |e| {
+            .when(!project_author && !m.author.is_empty(), |e| {
                 e.child(
                     row()
                         .gap_2()
@@ -167,6 +173,11 @@ impl Gallery {
         let p = Palette::new(cx);
         let section = Section::for_file(f);
         let active = self.file == Some(j);
+        let summary = if section == Section::Working {
+            f.notes.lines().map(str::trim).find(|line| !line.is_empty())
+        } else {
+            None
+        };
         let symbol = if m.preferred == f.path {
             "pin"
         } else if section == Section::Videos {
@@ -190,7 +201,13 @@ impl Gallery {
         row()
             .id(("file", j))
             .w_full()
-            .h(px(if self.in_detail { 36. } else { 34. }))
+            .h(px(if summary.is_some() {
+                52.
+            } else if self.in_detail {
+                36.
+            } else {
+                34.
+            }))
             .flex_shrink_0()
             .px_2()
             .gap_2()
@@ -201,14 +218,24 @@ impl Gallery {
             .when(!active, |el| el.hover(move |s| s.bg(p.canvas)))
             .child(icon(symbol, 15.))
             .child(
-                div()
+                stack()
                     .flex_1()
-                    .truncate()
-                    .child(f.path.rsplit('/').next().unwrap_or("").to_owned()),
+                    .child(
+                        div()
+                            .truncate()
+                            .child(f.path.rsplit('/').next().unwrap_or("").to_owned()),
+                    )
+                    .when_some(summary, |el, text| {
+                        el.child(p.muted().truncate().child(text.to_owned()))
+                    }),
             )
             .child(p.muted().child(caption))
             .tooltip({
-                let path = f.path.clone();
+                let path = if summary.is_some() {
+                    format!("{}\n{}", f.path, f.notes)
+                } else {
+                    f.path.clone()
+                };
                 move |window, cx| Tooltip::new(path.clone()).build(window, cx)
             })
             .on_click(cx.listener(move |v, _, w, cx| {
@@ -219,6 +246,61 @@ impl Gallery {
                     v.select(Some(i), Some(j), w, cx);
                 }
             }))
+    }
+
+    fn working_row(&self, i: usize, j: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let m = &self.library.models[i];
+        let f = &m.files[j];
+        let dir = m.dir.clone();
+        let path = f.path.clone();
+        let label = if !self.library.indexed || m.read_only {
+            self.t("查看备注", "View notes")
+        } else if f.notes.is_empty() {
+            self.t("添加备注", "Add notes")
+        } else {
+            self.t("编辑备注", "Edit notes")
+        };
+        row()
+            .id(("working-row", j))
+            .gap_2()
+            .child(self.file_row(i, j, cx).flex_1().min_w_0())
+            .child(
+                Palette::new(cx)
+                    .button("working-notes")
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_1()
+                    .child(icon("message-square-text", 15.))
+                    .child(label)
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        if !v.in_detail
+                            || v.selected != Some(i)
+                            || v.saving
+                            || v.modal_open()
+                            || v.library.models[i].dir != dir
+                        {
+                            return;
+                        }
+                        // A refresh can reorder files between rendering and clicking.
+                        let Some(file) = v.library.models[i]
+                            .files
+                            .iter()
+                            .position(|entry| entry.group == "working" && entry.path == path)
+                        else {
+                            return;
+                        };
+                        if v.file != Some(file) {
+                            if !v.can_leave(cx) {
+                                return;
+                            }
+                            v.select(Some(i), Some(file), window, cx);
+                        }
+                        // The editor follows the preview in the independently scrolling column.
+                        v.overview_scroll.scroll_to_item(1);
+                        v.notes.read(cx).focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    })),
+            )
     }
 
     fn preview_files(&self, i: usize, cx: &mut Context<Self>) -> Div {
@@ -260,7 +342,11 @@ impl Gallery {
         let active = self
             .file
             .or_else(|| files.iter().position(|f| f.group == "original"))
-            .or_else(|| files.iter().position(FileEntry::project));
+            .or_else(|| {
+                files
+                    .iter()
+                    .position(|f| f.project() && f.group != "working")
+            });
         let header = row()
             .flex_shrink_0()
             .justify_between()
@@ -293,7 +379,11 @@ impl Gallery {
             } else {
                 group = group.child(title);
                 for j in indices {
-                    group = group.child(self.file_row(i, j, cx));
+                    group = group.child(if section == Section::Working {
+                        self.working_row(i, j, cx)
+                    } else {
+                        self.file_row(i, j, cx)
+                    });
                     if Some(j) == active {
                         group = group.child(self.file_controls(i, j, cx));
                     }
@@ -344,6 +434,7 @@ impl Gallery {
         button.on_click(cx.listener(move |v, _, w, cx| {
             if v.can_leave(cx) {
                 v.focus.focus(w, cx);
+                v.overview_scroll.scroll_to_top_of_item(0);
                 v.select(Some(i), None, w, cx);
             }
         }))
@@ -465,11 +556,81 @@ impl Gallery {
             .child(self.model_actions(i, cx))
     }
 
+    fn project_info(&self, i: usize, file: usize, cx: &mut Context<Self>) -> Div {
+        let f = &self.library.models[i].files[file];
+        let p = Palette::new(cx);
+        let count = f.plates.len();
+        let path = f.path.clone();
+        let plates = if self.zh {
+            format!("{count} 个打印盘")
+        } else if count == 1 {
+            "1 plate".into()
+        } else {
+            format!("{count} plates")
+        };
+        row()
+            .gap_2()
+            .child(
+                stack()
+                    .min_w_0()
+                    .flex_1()
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(
+                        if f.title.is_empty() {
+                            path.clone()
+                        } else {
+                            f.title.clone()
+                        },
+                    ))
+                    .when(!f.author.is_empty(), |e| {
+                        e.child(p.muted().truncate().child(format!(
+                            "{} · {}",
+                            self.t("作者", "Author"),
+                            f.author
+                        )))
+                    }),
+            )
+            .when(count == 0, |e| e.child(p.muted().child(plates.clone())))
+            .when(count > 0, |e| {
+                e.child(
+                    p.button("file-plates")
+                        .flex_shrink_0()
+                        .child(icon("layers", 14.))
+                        .child(plates)
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if let Some(j) = v
+                                .library
+                                .models
+                                .get(i)
+                                .and_then(|m| m.files.iter().position(|f| f.path == path))
+                            {
+                                v.open_plates(i, j, w, cx);
+                            }
+                        })),
+                )
+            })
+    }
+
+    pub(crate) fn reset_cover(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.patch_model(
+            forge3d_core::Patch {
+                cover: Some(String::new()),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+    }
+
     pub(crate) fn detail_page(&mut self, i: usize, width: f32, cx: &mut Context<Self>) -> Div {
         let p = Palette::new(cx);
         let media = self.album(i, Some(if width < 820. { 204. } else { 276. }), cx);
         let preview_width = (width * 0.41).clamp(286., 540.);
         let files_width = width - preview_width - 56.; // Outer margins and column gap.
+        let m = &self.library.models[i];
+        let project = self
+            .file
+            .or_else(|| library::cover(m))
+            .filter(|&j| m.files[j].project());
         let overview = card(p)
             .child(
                 row()
@@ -483,6 +644,21 @@ impl Gallery {
                     .when(self.file.is_some(), |e| e.child(self.show_cover(i, cx))),
             )
             .child(media)
+            .when_some(project, |e, j| e.child(self.project_info(i, j, cx)))
+            .when(!m.cover.is_empty() && !m.read_only, |e| {
+                e.child(
+                    row()
+                        .gap_2()
+                        .child(p.muted().truncate().flex_1().child(m.cover.clone()))
+                        .child(
+                            p.button("reset-cover")
+                                .flex_shrink_0()
+                                .child(icon("undo-2", 14.))
+                                .child(self.t("恢复自动封面", "Automatic cover"))
+                                .on_click(cx.listener(|v, _, w, cx| v.reset_cover(w, cx))),
+                        ),
+                )
+            })
             .child(self.metadata(i, cx));
         row()
             .flex_1()
@@ -493,6 +669,7 @@ impl Gallery {
             .child(
                 stack()
                     .id(("overview", i))
+                    .track_scroll(&self.overview_scroll)
                     .w(px(preview_width))
                     .h_full()
                     .pb_5()
@@ -516,11 +693,10 @@ impl Gallery {
     fn notes_editor(&self, i: usize, cx: &mut Context<Self>) -> Div {
         let m = &self.library.models[i];
         let p = Palette::new(cx);
-        let current = self.file.and_then(|j| m.files.get(j));
-        let working = current.is_some_and(|f| f.group == "working");
+        let working = self.draft.as_ref().and_then(|d| d.file.as_deref());
         let dirty = self.dirty(cx);
-        let editable = self.library.indexed && !m.read_only;
-        let notes_title = if working {
+        let editable = (self.library.indexed || dirty) && !m.read_only;
+        let notes_title = if working.is_some() {
             self.t("工作文件备注", "Working file notes")
         } else {
             self.t("模型备注", "Model notes")
@@ -561,22 +737,31 @@ impl Gallery {
             });
         card(p)
             .child(header)
+            .when_some(working, |el, path| {
+                el.child(p.muted().truncate().child(path.to_owned()))
+            })
             .child(
                 Textarea::new(&self.notes)
                     .h(px(94.))
                     .aria_label(notes_title)
                     .readonly(!editable || self.saving),
             )
-            .when(!self.library.indexed, |el| {
-                el.child(p.muted().child(self.t(
-                    "当前只读，请先在侧边栏建立索引。",
-                    "Build an index in the sidebar to enable editing.",
-                )))
+            .when(!editable && !m.read_only, |el| {
+                el.child(
+                    p.button("index-notes")
+                        .child(self.t("建立索引以编辑备注", "Build index to edit notes"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.defer_edit(Some(i), cx, |v, w, cx| {
+                                v.overview_scroll.scroll_to_item(1);
+                                v.notes.read(cx).focus_handle(cx).focus(w, cx);
+                            });
+                        })),
+                )
             })
             .when(m.read_only, |el| {
                 el.child(p.muted().child(self.t("此模型只读", "Read-only model")))
             })
-            .when(working && !m.notes.is_empty(), |e| {
+            .when(working.is_some() && !m.notes.is_empty(), |e| {
                 e.child(p.line()).child(self.note_text(
                     self.t("模型备注", "Model notes"),
                     &m.notes,

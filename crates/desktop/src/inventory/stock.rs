@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Default)]
 pub(super) struct Stock {
+    #[serde(skip)]
+    pub indexed: bool,
     pub revision: String,
     pub products: Vec<Product>,
 }
@@ -77,7 +79,9 @@ impl Stock {
     }
 
     pub fn load(root: &Path) -> Result<Self> {
-        Self::unpack(filaments::list(root)?)
+        let mut stock = Self::unpack(filaments::list(root)?)?;
+        stock.indexed = index::indexed(root);
+        Ok(stock)
     }
 
     pub fn product(&self, id: &str) -> Option<&Product> {
@@ -129,7 +133,9 @@ impl Change {
             }
             Change::Delete(target) => filaments::delete(root, target, revision)?,
         };
-        Stock::unpack(value)
+        let mut stock = Stock::unpack(value)?;
+        stock.indexed = true;
+        Ok(stock)
     }
 }
 
@@ -179,6 +185,89 @@ mod tests {
             json!({"brand":"Maker","material":"PLA","color":"银色","code":"001","quantity":2}),
             vec![],
         )
+    }
+
+    #[test]
+    fn weighing_can_be_cleared_without_erasing_the_spool_or_price() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let first = Stock::load(root).unwrap();
+        assert!(!first.indexed);
+        scan::scan(root, true).unwrap();
+        let indexed = Stock::load(root).unwrap();
+        assert!(indexed.indexed);
+        assert_eq!(first.revision, indexed.revision);
+        let added = add().apply(root, &first.revision).unwrap();
+        let updated = Change::Edit(
+            Target::Spool(2),
+            json!({"price":8.5, "measurement":weighing("405","2024-02-29").unwrap()}),
+            vec![],
+        )
+        .apply(root, &added.revision)
+        .unwrap();
+        let cleared = Change::Edit(
+            Target::Spool(2),
+            json!({"measurement":weighing("","").unwrap()}),
+            vec![],
+        )
+        .apply(root, &updated.revision)
+        .unwrap();
+        let spool = &cleared.products[0].spools[1];
+        assert_eq!(spool.id, 2);
+        assert!(spool.measurement.is_none());
+        assert_eq!(spool.price, Some(8.5));
+    }
+
+    #[test]
+    fn remove_and_append_samples_is_one_revision_checked_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        scan::scan(root, true).unwrap();
+        let stock = Stock::load(root).unwrap();
+        let added = add().apply(root, &stock.revision).unwrap();
+        let paths = [12, 25, 57, 91].map(|v| {
+            let path = root.join(format!("sample-{v}.png"));
+            RgbImage::from_pixel(4, 3, Rgb([v, 0, 0]))
+                .save(&path)
+                .unwrap();
+            path
+        });
+        let edit = |data, paths| {
+            Change::Edit(
+                Target::Product(added.products[0].product_id.clone()),
+                data,
+                paths,
+            )
+        };
+        let initial = edit(json!({}), paths[..3].to_vec())
+            .apply(root, &added.revision)
+            .unwrap();
+        let request = json!({"remove_image_indices": [0,2], "color":"Orange"});
+        let failed = edit(
+            request.clone(),
+            vec![paths[3].clone(), root.join("missing.png")],
+        )
+        .apply(root, &initial.revision);
+        assert!(failed.is_err());
+        let after = Stock::load(root).unwrap();
+        assert_eq!(after.revision, initial.revision);
+        assert_eq!(after.products[0].images.len(), 3);
+        let revised = edit(request, vec![paths[3].clone()])
+            .apply(root, &initial.revision)
+            .unwrap();
+        assert_eq!(revised.products[0].images.len(), 2);
+        assert_eq!(revised.products[0].color, "Orange");
+        let stale = edit(json!({"remove_image_indices":[0]}), vec![paths[0].clone()])
+            .apply(root, &initial.revision)
+            .err()
+            .unwrap();
+        assert_eq!(stale.code, "METADATA_CONFLICT");
+        for (i, path) in [&paths[1], &paths[3]].into_iter().enumerate() {
+            assert_eq!(
+                filaments::image(root, Target::Spool(2), i).unwrap().0,
+                std::fs::read(path).unwrap()
+            );
+        }
     }
 
     #[test]

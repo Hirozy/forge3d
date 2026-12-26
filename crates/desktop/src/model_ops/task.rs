@@ -5,8 +5,9 @@ use forge3d_core::{
 };
 use std::{collections::HashSet, path::Path};
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum After {
+#[derive(Clone, Copy, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum After {
+    #[default]
     Copy,
     Open(Slicer),
     Reveal,
@@ -44,10 +45,13 @@ pub(super) enum Operation {
 pub(super) enum Done {
     Updated(Box<Model>),
     Reload {
+        opened: bool,
         file: Option<String>,
         notice: Option<String>,
     },
-    Launched,
+    Launched {
+        opened: bool,
+    },
 }
 
 fn created(result: ForkResult, zh: bool) -> Done {
@@ -71,6 +75,7 @@ fn created(result: ForkResult, zh: bool) -> Done {
         )
     };
     Done::Reload {
+        opened: result.after_status == "open",
         file: Some(result.path),
         notice,
     }
@@ -124,11 +129,17 @@ impl Operation {
                         .collect::<Vec<_>>()
                         .join(" · ")
                 });
-                Ok(Done::Reload { file: None, notice })
+                Ok(Done::Reload {
+                    file: None,
+                    notice,
+                    opened: false,
+                })
             }
             Self::Launch(path, action) => {
                 actions::launch(root, number, &path, action.action(), action.slicer())?;
-                Ok(Done::Launched)
+                Ok(Done::Launched {
+                    opened: matches!(action, After::Open(_)),
+                })
             }
         }
     }
@@ -296,6 +307,7 @@ mod tests {
         let Done::Reload {
             file: Some(file),
             notice: Some(text),
+            opened: false,
         } = created(result, true)
         else {
             panic!()

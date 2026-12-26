@@ -220,12 +220,19 @@ impl Model {
         self
     }
 
-    fn matches(&self, term: &str) -> bool {
+    /// Shared GPUI and MCP search. The caller lowercases the term once per query.
+    pub fn matches_query(&self, term: &str) -> bool {
         term.is_empty()
             || [&self.number, &self.name, &self.author, &self.category]
                 .into_iter()
                 .chain(self.tags.iter())
                 .any(|s| s.to_lowercase().contains(term))
+            || {
+                let path = term.replace('\\', "/");
+                self.files
+                    .iter()
+                    .any(|f| f.path.to_lowercase().contains(&path))
+            }
     }
 }
 
@@ -327,7 +334,7 @@ pub struct ForkRequest {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SearchInput {
-    /// Search by model number, name, author or tag.
+    /// Search by model number, name, author, category, tag or relative file path.
     pub query: String,
     pub category: String,
     /// Only show favorites.
@@ -340,7 +347,7 @@ impl SearchInput {
         lib.models.retain(|m| {
             (!self.favorite || m.favorite)
                 && (self.category.is_empty() || m.category == self.category)
-                && m.matches(&term)
+                && m.matches_query(&term)
         });
         lib
     }

@@ -1,7 +1,7 @@
 use crate::{
     preview::render_image,
     ui::{Palette, icon, row, stack},
-    video::Decoder,
+    video::playback::{Playback, Request, Sample},
 };
 use forge3d_core::{FileEntry, Model};
 use gpui_kit::{
@@ -14,9 +14,14 @@ use gpui_kit::{
 };
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
+
+use tokio::sync::oneshot;
+
+type Response = (Sample, Option<Arc<RenderImage>>);
+type Job = (Request, oneshot::Sender<Response>);
 
 pub struct Player {
     pub duration: f64,
@@ -27,7 +32,9 @@ pub struct Player {
     slider: Entity<SliderState>,
     playing: bool,
     dirty: bool,
-    last_tick: Instant,
+    audio: bool,
+    muted: bool,
+    seeking: Option<Instant>,
     serial: u64,
     // Dropping the dialog cancels the decode loop and releases the file handle.
     _playback: Task<()>,
@@ -70,60 +77,82 @@ impl Player {
             }
         })
         .detach();
-        let open = cx.background_spawn(async move {
-            let handle =
-                forge3d_core::image::open_asset(&root, &model, &file).map_err(|e| e.message)?;
-            Decoder::open(handle)
-        });
-        let playback = cx.spawn_in(window, async move |this, cx| {
-            let mut decoder = match open.await {
-                Ok(decoder) => decoder,
-                Err(_) => {
-                    let _ = this.update(cx, |p, cx| {
-                        p.playing = false;
-                        p.failure = true;
-                        cx.notify();
-                    });
+        let (send, jobs) = mpsc::channel::<Job>();
+        let _ = std::thread::Builder::new()
+            .name("forge3d-video".into())
+            .spawn(move || {
+                let Ok(handle) = forge3d_core::image::open_asset(&root, &model, &file) else {
                     return;
+                };
+                let mut decoder = Playback::open(handle);
+                for (request, reply) in jobs {
+                    if reply.is_closed() {
+                        break;
+                    }
+                    let Some(mut sample) = decoder.poll(request) else {
+                        break;
+                    };
+                    let image = sample.pixels.take().map(render_image);
+                    if reply.send((sample, image)).is_err() {
+                        break;
+                    }
                 }
-            };
-            let duration = decoder.duration();
-            if this.update(cx, |p, _| p.duration = duration).is_err() {
-                return;
-            }
+            });
+        let playback = cx.spawn_in(window, async move |this, cx| {
             loop {
-                // One decode in flight at most. A new seek invalidates the old
-                // frame, and slow decodes skip ahead instead of queueing work.
                 let Ok(request) = this.update(cx, |p, _| p.next_frame()) else {
                     break;
                 };
                 let start = Instant::now();
-                if let Some((target, serial)) = request {
-                    let (next, result) = cx
-                        .background_spawn(async move {
-                            let frame = decoder.frame(target).map(render_image);
-                            (decoder, frame)
-                        })
-                        .await;
-                    decoder = next;
+                if let Some(request) = request {
+                    // One sample in flight. Dropping a popup closes the
+                    // channel even if the player was paused or still opening.
+                    let (reply, result) = oneshot::channel();
+                    let _ = send.send((request, reply));
+                    let result = result.await;
                     let keep_decoding = this
                         .update_in(cx, |p, window, cx| {
-                            if serial != p.serial {
-                                return true;
-                            }
-                            if let Ok(frame) = result {
-                                if let Some(old) = p.frame.replace(frame) {
-                                    cx.drop_image(old, Some(window));
-                                }
-                                p.slider.update(cx, |s, cx| {
-                                    s.set_value((target / duration) as f32, window, cx)
-                                });
-                            } else {
+                            let Ok((sample, image)) = result else {
                                 p.playing = false;
                                 p.failure = true;
+                                cx.notify();
+                                return false;
+                            };
+                            if p.serial != request.serial || p.playing != request.playing {
+                                return true;
+                            }
+                            p.duration = sample.duration;
+                            p.audio = sample.audio;
+                            // Native seeks are asynchronous. Discard the old
+                            // frame and keep polling while paused until the
+                            // new frame arrives. A coarse seek or the end of
+                            // a clip must not leave the timeline stuck.
+                            if let Some(start) = p.seeking
+                                && start.elapsed() < Duration::from_millis(600)
+                                && (image.is_none()
+                                    || (sample.position - request.position).abs() > 0.075)
+                            {
+                                p.dirty = true;
+                                return true;
+                            }
+                            p.seeking = None;
+                            p.position = sample.position;
+                            if let Some(frame) = image
+                                && let Some(old) = p.frame.replace(frame)
+                            {
+                                cx.drop_image(old, Some(window));
+                            }
+                            if p.duration > 0. {
+                                if p.position >= p.duration - 0.001 {
+                                    p.position = p.duration;
+                                    p.playing = false;
+                                }
+                                p.slider.update(cx, |s, cx| {
+                                    s.set_value((p.position / p.duration) as f32, window, cx)
+                                });
                             }
                             cx.notify();
-                            !p.failure
+                            true
                         })
                         .unwrap_or(false);
                     if !keep_decoding {
@@ -131,7 +160,7 @@ impl Player {
                     }
                 }
                 let wait = if request.is_none() {
-                    Duration::from_millis(65)
+                    Duration::from_millis(50)
                 } else {
                     Duration::from_millis(33).saturating_sub(start.elapsed())
                 };
@@ -147,36 +176,51 @@ impl Player {
             slider,
             playing: true,
             dirty: true,
-            last_tick: Instant::now(),
+            audio: false,
+            muted: false,
+            seeking: None,
             serial: 0,
             _playback: playback,
         }
     }
 
-    fn next_frame(&mut self) -> Option<(f64, u64)> {
-        if !self.playing && !self.dirty {
+    fn next_frame(&mut self) -> Option<Request> {
+        if !self.playing && !self.dirty && self.frame.is_some() {
             return None;
         }
-        if self.playing && !self.dirty {
-            self.position =
-                (self.position + self.last_tick.elapsed().as_secs_f64()).min(self.duration);
-            if self.position >= self.duration {
-                self.playing = false;
-            }
-        }
-        self.last_tick = Instant::now();
         self.dirty = false;
-        Some((self.position, self.serial))
+        Some(Request {
+            position: self.position,
+            playing: self.playing,
+            muted: self.muted,
+            serial: self.serial,
+        })
     }
 
     pub fn seek(&mut self, fraction: f64) {
         self.position = fraction.clamp(0., 1.) * self.duration;
         self.serial += 1;
+        self.seeking = Some(Instant::now());
         self.dirty = true;
     }
 
     pub(crate) fn is_playing(&self) -> bool {
         self.playing
+    }
+
+    pub(crate) fn has_audio(&self) -> bool {
+        self.audio
+    }
+
+    pub(crate) fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    pub(crate) fn toggle_mute(&mut self) {
+        if self.has_audio() {
+            self.muted = !self.muted;
+            self.dirty = true;
+        }
     }
 
     pub fn toggle(&mut self) {
@@ -189,7 +233,7 @@ impl Player {
         } else {
             self.playing = !self.playing;
         }
-        self.last_tick = Instant::now();
+        self.dirty = true;
     }
 }
 
@@ -203,10 +247,13 @@ impl Render for Player {
         } else {
             ("play", if self.zh { "播放" } else { "Play" })
         };
-        let muted = if self.zh {
-            "无声预览"
-        } else {
-            "Silent preview"
+        let sound = match (self.has_audio(), self.is_muted(), self.zh) {
+            (false, _, true) => "无可用音轨",
+            (false, _, false) => "No playable audio track",
+            (true, true, true) => "取消静音",
+            (true, true, false) => "Unmute",
+            (true, false, true) => "静音",
+            (true, false, false) => "Mute",
         };
         let video = row()
             .id("video-frame")
@@ -222,9 +269,9 @@ impl Render for Player {
                     .child(icon("video-off", 32.))
                     .child(if self.zh { "无法播放此视频" } else { "Unable to play this video" })
                     .child(div().text_size(px(13.)).text_color(rgb(0xbbbfc8)).child(if self.zh {
-                        "请检查文件是否可用。当前仅支持非分片的 H.264 MP4 视频。"
+                        "文件可能已损坏，或系统不支持其编码。可在文件管理器中查看原文件。"
                     } else {
-                        "Check that the file is available. Only non-fragmented H.264 MP4 videos are supported."
+                        "The file may be damaged or its codec unavailable. Reveal it in the file manager to check the original."
                     })),
             )
         } else if let Some(frame) = self.frame.clone() {
@@ -276,13 +323,26 @@ impl Render for Player {
                             timestamp(self.position),
                             timestamp(self.duration)
                         )))
-                        .child(
-                            row()
-                                .id("muted")
-                                .text_color(p.muted)
-                                .tooltip(move |window, cx| Tooltip::new(muted).build(window, cx))
-                                .child(icon("volume-x", 16.)),
-                        ),
+                        .when(self.audio, |el| {
+                            let symbol = if self.muted { "volume-x" } else { "volume-2" };
+                            el.child(p.tool("toggle-audio", symbol, sound, !self.muted).on_click(
+                                cx.listener(|p, _, _, cx| {
+                                    p.toggle_mute();
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .when(!self.audio, |el| {
+                            el.child(
+                                row()
+                                    .id("no-audio")
+                                    .text_color(p.muted)
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(sound).build(window, cx)
+                                    })
+                                    .child(icon("volume-x", 16.)),
+                            )
+                        }),
                 )
             })
     }

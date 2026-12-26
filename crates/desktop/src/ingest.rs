@@ -169,22 +169,23 @@ impl Gallery {
             .and_then(|i| self.library.models.get(i))
             .filter(|m| !m.read_only)
             .cloned();
-        if !self.library.indexed || (mode != Mode::New && target.is_none()) {
+        if mode != Mode::New && target.is_none() {
             self.notice = Some(
-                if !self.library.indexed {
-                    self.t(
-                        "请先建立索引再添加文件。",
-                        "Build an index before adding files.",
-                    )
-                } else {
-                    self.t(
-                        "请先打开可编辑模型的详情。",
-                        "Open the details of an editable model first.",
-                    )
-                }
+                self.t(
+                    "请先打开可编辑模型的详情。",
+                    "Open the details of an editable model first.",
+                )
                 .into(),
             );
             cx.notify();
+            return;
+        }
+        if !self.library.indexed {
+            self.defer_edit(
+                if mode == Mode::New { None } else { selected },
+                cx,
+                move |v, w, cx| v.open_import(mode, v.selected, w, cx),
+            );
             return;
         }
         self.notice = None;
@@ -238,6 +239,15 @@ impl Gallery {
             } else {
                 Mode::Assets
             };
+            if !self.library.indexed {
+                let target = if mode == Mode::New {
+                    None
+                } else {
+                    self.selected
+                };
+                self.defer_edit(target, cx, move |v, w, cx| v.drop_files(paths, w, cx));
+                return;
+            }
             self.open_import(mode, self.selected, window, cx);
         }
         if self.import_dialog.is_some() {
@@ -379,6 +389,9 @@ impl Gallery {
                             v.focus.focus(window, cx);
                             v.rescan_after(model.number, None, None, window, cx);
                         }
+                        Err(e) if e.code == "INDEX_REQUIRED" => {
+                            v.request_index(None, cx, Self::submit_import)
+                        }
                         Err(e) => {
                             if let Some(d) = &mut v.import_dialog {
                                 d.error = Some(e.localized(v.zh).message);
@@ -441,6 +454,9 @@ impl Gallery {
                         return;
                     };
                     d.progress = None;
+                    let missing = results
+                        .iter()
+                        .any(|r| r.as_ref().is_err_and(|e| e.code == "INDEX_REQUIRED"));
                     let pending = std::mem::take(&mut d.queue);
                     for (mut item, result) in pending.into_iter().zip(results) {
                         match result {
@@ -463,6 +479,9 @@ impl Gallery {
                     }
                     if d.queue.is_empty() {
                         v.cancel_import(window, cx);
+                    } else if missing {
+                        // append() rechecks the destination revision for each remaining file.
+                        v.request_index(None, cx, Self::submit_import);
                     }
                     cx.notify();
                 });

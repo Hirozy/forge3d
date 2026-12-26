@@ -1,4 +1,5 @@
 //! Shared workspace and application settings for all Forge3D entry points.
+pub mod desktop;
 use crate::lock::{lock_directory, publish_config, settings_folder};
 use crate::platform::fs::{Directory, child_dir, child_file, config_dir, file_info, open_root};
 use crate::{AppError, Result, Slicer};

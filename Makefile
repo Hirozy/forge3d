@@ -45,8 +45,9 @@ test:
 
 # Keep the automated UI driver out of the regular app and its MCP endpoint.
 smoke:
+	$(BUILD)
 	$(CARGO) build --locked --bin forge3d --features smoke --target-dir "$(CARGO_TARGET_DIR)/smoke"
-	$(PYTHON) crates/desktop/smoke.py "$(CARGO_TARGET_DIR)/smoke/debug/forge3d"
+	$(PYTHON) -B crates/desktop/smoke.py "$(CARGO_TARGET_DIR)/smoke/debug/forge3d" "$(CARGO_TARGET_DIR)/debug/forge3d"
 
 # Existing development shortcuts build the same app.
 .PHONY: gpui gpui-release gpui-test gpui-smoke

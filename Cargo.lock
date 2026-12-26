@@ -2037,6 +2037,8 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 name = "forge3d"
 version = "0.3.0"
 dependencies = [
+ "cc",
+ "chrono",
  "embed-resource",
  "forge3d-core",
  "gpui-kit",
@@ -2048,9 +2050,12 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sys-locale",
  "tempfile",
  "tokio",
  "url",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
  "zip",
 ]
 

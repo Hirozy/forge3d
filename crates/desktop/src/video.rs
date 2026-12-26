@@ -1,5 +1,7 @@
-//! Silent, seekable H.264 preview. Decode from the core's checked file handle,
+//! Portable H.264 decoder for posters and fallback playback. Decode from the core's checked file handle,
 //! never from a path or a URL. Compressed samples are read individually.
+pub mod playback;
+
 use image::{RgbaImage, imageops};
 use mp4::{BoxHeader, BoxType, MoovBox, ReadBox};
 use openh264::{

@@ -242,7 +242,7 @@ pub fn publish_config(
     write_atomic(dir, "config.yaml", data, replace, |_| validate())
 }
 
-fn write_atomic(
+pub(crate) fn write_atomic(
     dir: &Directory,
     name: &str,
     mut src: impl Read,

@@ -1,42 +1,132 @@
 //! Pure gallery selection rules and the boundary to the existing library.
 use forge3d_core::{AppError, FileEntry, Library, Model, Patch, Result, actions, index};
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::{cmp::Reverse, collections::HashMap, path::Path};
 
-#[derive(Default, PartialEq, Clone, Debug)]
-pub enum Filter {
+#[derive(Default, PartialEq, Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
     #[default]
-    All,
-    Favorites,
-    Videos,
-    Category(String),
+    Grid,
+    Large,
+    List,
 }
 
-impl Filter {
-    pub fn accepts(&self, m: &Model) -> bool {
+#[derive(Default, PartialEq, Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    #[default]
+    NumberAsc,
+    NumberDesc,
+    Name,
+    Modified,
+}
+
+#[derive(Default, PartialEq, Clone, Copy, Debug)]
+pub enum State {
+    #[default]
+    Any,
+    Working,
+    Original,
+    Review,
+}
+
+#[derive(Default, PartialEq, Clone, Debug)]
+pub struct Filter {
+    pub favorites: bool,
+    pub videos: bool,
+    pub recent: bool,
+    pub category: Option<String>,
+    pub state: State,
+}
+
+pub fn has_video(m: &Model) -> bool {
+    m.files.iter().any(|f| f.group == "video")
+}
+
+pub fn needs_review(m: &Model) -> bool {
+    !m.warnings.is_empty() || m.files.iter().any(|f| !f.warning.is_empty())
+}
+
+pub fn has_preferred(m: &Model) -> bool {
+    !m.preferred.is_empty()
+        && m.files
+            .iter()
+            .any(|f| f.group == "working" && f.path == m.preferred)
+}
+
+impl State {
+    fn accepts(self, m: &Model) -> bool {
         match self {
-            Self::All => true,
-            Self::Favorites => m.favorite,
-            Self::Videos => m.files.iter().any(|f| f.group == "video"),
-            Self::Category(category) => m.category == *category,
+            Self::Any => true,
+            Self::Working => m.files.iter().any(|f| f.group == "working"),
+            Self::Original => {
+                m.files.iter().any(|f| f.group == "original")
+                    && !m.files.iter().any(|f| f.project() && f.group != "original")
+            }
+            Self::Review => needs_review(m),
         }
     }
 }
 
-pub fn matches(lib: &Library, filter: &Filter, query: &str) -> Vec<usize> {
+// Keep leading zeros in identifiers and avoid overflowing on long model numbers.
+fn number_key(m: &Model) -> (usize, &str, &str) {
+    let digits = m.number.trim_start_matches('0');
+    (digits.len(), digits, &m.number)
+}
+
+pub fn matches(
+    lib: &Library,
+    filter: &Filter,
+    query: &str,
+    sort: Sort,
+    recent: &[String],
+) -> Vec<usize> {
     let term = query.trim().to_lowercase();
-    lib.models
+    let ranks: HashMap<_, _> = recent
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, n)| (n, i))
+        .collect();
+    let mut visible: Vec<_> = lib
+        .models
         .iter()
         .enumerate()
         .filter_map(|(i, m)| {
-            (filter.accepts(m)
-                && (term.is_empty()
-                    || [&m.number, &m.name, &m.author, &m.category]
-                        .into_iter()
-                        .chain(m.tags.iter())
-                        .any(|s| s.to_lowercase().contains(&term))))
-            .then_some(i)
+            if (filter.favorites && !m.favorite)
+                || (filter.recent && !ranks.contains_key(&m.number))
+                || filter.category.as_ref().is_some_and(|c| *c != m.category)
+                || (filter.videos && !has_video(m))
+                || !filter.state.accepts(m)
+            {
+                return None;
+            }
+            m.matches_query(&term).then_some(i)
         })
-        .collect()
+        .collect();
+    if filter.recent {
+        visible.sort_by_key(|&i| ranks[&lib.models[i].number]);
+        return visible;
+    }
+    match sort {
+        Sort::NumberAsc => visible.sort_by_key(|&i| number_key(&lib.models[i])),
+        Sort::NumberDesc => visible.sort_by_key(|&i| Reverse(number_key(&lib.models[i]))),
+        Sort::Name => visible.sort_by_cached_key(|&i| {
+            let m = &lib.models[i];
+            (m.name.to_lowercase(), number_key(m))
+        }),
+        Sort::Modified => visible.sort_by_cached_key(|&i| {
+            let m = &lib.models[i];
+            let latest = m
+                .files
+                .iter()
+                .filter_map(|f| chrono::DateTime::parse_from_rfc3339(&f.modified).ok())
+                .max();
+            (Reverse(latest), number_key(m))
+        }),
+    }
+    visible
 }
 
 pub fn cover(m: &Model) -> Option<usize> {
@@ -114,33 +204,191 @@ mod tests {
     use super::*;
 
     #[test]
-    fn leading_zeros_chinese_tags_and_filters() {
+    fn search_combines_paths_names_tags_and_filters() {
         let m = Model {
             number: "001".into(),
             category: "Home".into(),
+            author: "Maker".into(),
             tags: vec!["花瓶".into()],
             favorite: true,
-            files: vec![FileEntry {
-                group: "video".into(),
-                ..Default::default()
-            }],
+            files: vec![
+                FileEntry {
+                    group: "video".into(),
+                    path: "assets/Print.MP4".into(),
+                    ..Default::default()
+                },
+                FileEntry {
+                    group: "working".into(),
+                    path: "working/修改.3mf".into(),
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         };
-        let lib = Library {
+        let mut lib = Library {
             models: vec![Model::default(), m],
             ..Default::default()
         };
-        for filter in [
-            Filter::All,
-            Filter::Favorites,
-            Filter::Videos,
-            Filter::Category("Home".into()),
+        let filter = Filter {
+            favorites: true,
+            videos: true,
+            recent: true,
+            category: Some("Home".into()),
+            state: State::Working,
+        };
+        let find = |lib: &Library, term: &str| {
+            matches(lib, &filter, term, Sort::NumberAsc, &["001".into()])
+        };
+        for term in [
+            "001",
+            "花瓶",
+            "home",
+            "maker",
+            "  ASSETS/print.mp4 ",
+            r"working\修改.3MF",
         ] {
-            for term in ["001", "花瓶", "home"] {
-                assert_eq!(matches(&lib, &filter, term), [1]);
-            }
+            assert_eq!(find(&lib, term), [1]);
         }
-        assert!(matches(&lib, &Filter::All, "0001").is_empty());
+        assert!(find(&lib, "0001").is_empty());
+        assert!(matches(&lib, &filter, "", Sort::NumberAsc, &[]).is_empty());
+        lib.models[1].favorite = false;
+        assert!(find(&lib, "").is_empty());
+        lib.models[1].favorite = true;
+        lib.models[1].category.clear();
+        assert!(find(&lib, "").is_empty());
+        lib.models[1].category = "Home".into();
+        lib.models[1].files.remove(0);
+        assert!(find(&lib, "").is_empty());
+    }
+
+    #[test]
+    fn original_only_allows_media_but_excludes_other_projects() {
+        let mut m = Model::default();
+        assert!(!State::Original.accepts(&m));
+        m.files.push(FileEntry {
+            group: "image".into(),
+            ..Default::default()
+        });
+        assert!(!State::Original.accepts(&m));
+        m.files.push(FileEntry {
+            group: "original".into(),
+            ..Default::default()
+        });
+        assert!(State::Original.accepts(&m));
+        m.files.push(FileEntry {
+            group: "other".into(),
+            ..Default::default()
+        });
+        assert!(!State::Original.accepts(&m));
+        assert!(!State::Working.accepts(&m));
+        m.files[2].group = "working".into();
+        assert!(State::Working.accepts(&m));
+        assert!(!State::Original.accepts(&m));
+        assert!(!State::Review.accepts(&m));
+        m.files[2].warning = "Invalid data".into();
+        assert!(State::Review.accepts(&m));
+        m.files.clear();
+        m.warnings.push("Missing cover".into());
+        assert!(State::Review.accepts(&m));
+    }
+
+    #[test]
+    fn preferred_shortcut_requires_a_present_working_copy() {
+        let mut m = Model {
+            preferred: "working/copy.3mf".into(),
+            ..Default::default()
+        };
+        assert!(!has_preferred(&m));
+        m.files.push(FileEntry {
+            group: "original".into(),
+            path: "original.3mf".into(),
+            ..Default::default()
+        });
+        m.preferred = "original.3mf".into();
+        assert!(!has_preferred(&m));
+        m.preferred = "working/copy.3mf".into();
+        m.files.push(FileEntry {
+            group: "working".into(),
+            path: m.preferred.clone(),
+            ..Default::default()
+        });
+        assert!(has_preferred(&m));
+    }
+
+    #[test]
+    fn ordering_uses_numeric_ids_latest_file_instant_and_per_library_recency() {
+        let mut lib = Library::default();
+        for (number, name, modified) in [
+            ("10", "Alpha", "2025-01-01T08:00:00+08:00"),
+            ("002", "beta", "2025-01-01T00:00:00.123Z"),
+            ("1", "Zulu", ""),
+            ("3", "alpha", "2025-01-01T00:00:00.12Z"),
+        ] {
+            lib.models.push(Model {
+                name: name.into(),
+                number: number.into(),
+                files: vec![FileEntry {
+                    modified: modified.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        lib.models[0].files.push(FileEntry {
+            modified: "2025-01-01T00:00:00.121Z".into(),
+            ..Default::default()
+        });
+        let sort = |sort| matches(&lib, &Filter::default(), "", sort, &[]);
+        assert_eq!(sort(Sort::NumberAsc), [2, 1, 3, 0]);
+        assert_eq!(sort(Sort::NumberDesc), [0, 3, 1, 2]);
+        assert_eq!(sort(Sort::Name), [3, 0, 1, 2]);
+        assert_eq!(sort(Sort::Modified), [1, 0, 3, 2]);
+        let recent = ["3".into(), "gone".into(), "002".into(), "1".into()];
+        let filter = Filter {
+            recent: true,
+            ..Default::default()
+        };
+        assert_eq!(matches(&lib, &filter, "", Sort::Name, &recent), [3, 1, 2]);
+    }
+
+    #[test]
+    fn working_only_model_keeps_drafts_separate_even_with_matching_filenames() {
+        use forge3d_core::scan;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = root.join("034.Print");
+        let first = "working/a/Part.3mf";
+        let second = "working/b/Part.3mf";
+        for file in [first, second] {
+            let path = model.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"sample").unwrap();
+        }
+        fs::write(
+            model.join("model.yaml"),
+            format!("notes: Model\nfiles:\n  - path: {first}\n    notes: A\n"),
+        )
+        .unwrap();
+        let lib = scan::scan(root, true).unwrap();
+        let m = &lib.models[0];
+        let notes = |m: &Model, path: &str| Draft::new(m, Some(m.find(path).unwrap()));
+        assert_eq!(Draft::new(m, None).original, "Model");
+        assert_eq!(notes(m, first).original, "A");
+        assert!(notes(m, second).original.is_empty());
+        let saved = notes(m, second).save(root, "B\n修改".into()).unwrap();
+        assert_eq!(notes(&saved, second).original, "B\n修改");
+        assert_eq!(
+            notes(m, first).save(root, "stale".into()).unwrap_err().code,
+            "METADATA_CONFLICT"
+        );
+        notes(&saved, second).save(root, String::new()).unwrap();
+        let refreshed = scan::scan(root, false).unwrap();
+        let m = &refreshed.models[0];
+        assert_eq!(notes(m, first).original, "A");
+        assert!(notes(m, second).original.is_empty());
+        assert_eq!(m.notes, "Model");
     }
 
     #[test]

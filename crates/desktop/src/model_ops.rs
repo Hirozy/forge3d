@@ -5,7 +5,8 @@ use super::*;
 use crate::ui::{Palette, button_base, icon, primary, row, stack};
 use forge3d_core::{AppError, Model, Patch, Slicer, actions::TrashRequest};
 use gpui_kit::component::input::Input;
-use task::{After, Done, Operation, destination, metadata_patch, stem, suggested_name};
+pub(crate) use task::After;
+use task::{Done, Operation, destination, metadata_patch, stem, suggested_name};
 
 type Field = Entity<InputState>;
 
@@ -82,18 +83,8 @@ impl Gallery {
             return false;
         }
         let Some(i) = self.selected else { return false };
-        if !self.library.indexed || self.library.models[i].read_only {
-            self.notice = Some(
-                if !self.library.indexed {
-                    self.t(
-                        "请先建立索引，再编辑模型。",
-                        "Build the index before editing models.",
-                    )
-                } else {
-                    self.t("此模型只读。", "This model is read-only.")
-                }
-                .into(),
-            );
+        if self.library.models[i].read_only {
+            self.notice = Some(self.t("此模型只读。", "This model is read-only.").into());
             cx.notify();
             return false;
         }
@@ -103,11 +94,19 @@ impl Gallery {
     fn open_model_dialog(
         &mut self,
         i: usize,
-        build: impl FnOnce(&Model, &mut Window, &mut Context<Self>) -> Form,
+        build: impl FnOnce(&Model, &mut Window, &mut Context<Self>) -> Form + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.selected != Some(i) || !self.ready_to_edit(cx) {
+            return;
+        }
+        if !self.library.indexed {
+            self.defer_edit(Some(i), cx, move |v, w, cx| {
+                if let Some(index) = v.selected {
+                    v.open_model_dialog(index, build, w, cx);
+                }
+            });
             return;
         }
         let model = self.library.models[i].clone();
@@ -130,15 +129,16 @@ impl Gallery {
     }
 
     fn open_fork(&mut self, i: usize, source: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let after = self.preferences.after;
         self.open_model_dialog(
             i,
-            |m, w, cx| {
+            move |m, w, cx| {
                 let initial = suggested_name(m, &m.files[source].path);
                 let name = cx.new(|cx| InputState::new(w, cx).default_value(initial));
                 Form::Fork {
                     source,
                     name,
-                    after: After::Copy,
+                    after,
                 }
             },
             window,
@@ -200,11 +200,39 @@ impl Gallery {
         if self.ready_to_edit(cx)
             && let Some(index) = self.selected
         {
+            if !self.library.indexed {
+                self.defer_edit(Some(index), cx, move |v, w, cx| v.patch_model(patch, w, cx));
+                return;
+            }
             patch
                 .revision
                 .clone_from(&self.library.models[index].revision);
             self.run_model_operation(Operation::Update(patch), window, cx);
         }
+    }
+
+    pub(crate) fn open_preferred(
+        &mut self,
+        i: usize,
+        slicer: Slicer,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy
+            || self.in_detail
+            || self.inventory.is_some()
+            || !self.can_leave(cx)
+            || !self
+                .library
+                .models
+                .get(i)
+                .is_some_and(library::has_preferred)
+        {
+            return;
+        }
+        self.select(Some(i), None, w, cx);
+        // The core resolves the preferred working path again at launch time.
+        self.launch_project(String::new(), After::Open(slicer), w, cx);
     }
 
     pub(crate) fn reveal_file(
@@ -235,7 +263,10 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) {
         let Some(i) = self.selected else { return };
-        if !self.in_detail || self.busy || self.saving {
+        if (!self.in_detail && !matches!(operation, Operation::Launch(_, After::Open(_))))
+            || self.busy
+            || self.saving
+        {
             return;
         }
         let m = &self.library.models[i];
@@ -251,6 +282,15 @@ impl Gallery {
             }
             dialog.error = None;
         }
+        let patch = match &operation {
+            Operation::Update(patch) if self.model_dialog.is_none() => Some(patch.clone()),
+            _ => None,
+        };
+        let fork_action = match &operation {
+            Operation::Fork { after, .. } => Some(*after),
+            _ => None,
+        };
+        self.generation += 1;
         self.saving = true;
         self.notice = None;
         let root = self.root.clone();
@@ -266,9 +306,20 @@ impl Gallery {
                 view.saving = false;
                 let done = match result {
                     Ok(done) => done,
+                    Err(err) if err.code == "INDEX_REQUIRED" => {
+                        view.request_index(Some(i), cx, move |v, w, cx| {
+                            if let Some(patch) = patch {
+                                v.patch_model(patch, w, cx);
+                            } else {
+                                v.submit_model_dialog(w, cx);
+                            }
+                        });
+                        return;
+                    }
                     Err(err) if err.code == "REFRESH_FAILED" => {
                         // Core reports this *after* publishing the metadata.
                         Done::Reload {
+                            opened: false,
                             file: None,
                             notice: Some(err.localized(view.zh).message),
                         }
@@ -286,9 +337,19 @@ impl Gallery {
                 if view.model_dialog.take().is_some() {
                     view.focus.focus(window, cx);
                 }
+                if let Some(after) = fork_action {
+                    view.preferences.after = after;
+                    view.save_preferences(cx);
+                }
+                if matches!(
+                    done,
+                    Done::Launched { opened: true } | Done::Reload { opened: true, .. }
+                ) {
+                    view.record_open(&number, cx);
+                }
                 match done {
-                    Done::Launched => {}
-                    Done::Reload { file, notice } => {
+                    Done::Launched { .. } => {}
+                    Done::Reload { file, notice, .. } => {
                         view.rescan_after(number, file, notice, window, cx)
                     }
                     Done::Updated(model) => {
@@ -302,11 +363,7 @@ impl Gallery {
                         };
                         view.notice = (!warnings.is_empty()).then(|| warnings.join(" · "));
                         view.library.models[i] = *model;
-                        view.visible = library::matches(
-                            &view.library,
-                            &view.filter,
-                            &view.search.read(cx).value(),
-                        );
+                        view.visible = view.matching_models(cx);
                         if view.visible.contains(&i) {
                             view.select(Some(i), file, window, cx);
                         } else {
@@ -478,7 +535,7 @@ impl Gallery {
                                     .and_then(|m| m.files.get(current))
                                     .is_some_and(|f| f.path == target && f.group == "working")
                             {
-                                v.open_model_dialog(i, |_, _, _| Form::Trash(current), w, cx);
+                                v.open_model_dialog(i, move |_, _, _| Form::Trash(current), w, cx);
                             }
                         })),
                 )

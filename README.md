@@ -11,7 +11,7 @@ Forge3D manages a local library of 3MF models on macOS and Windows. Find a model
 
 If the app opens in Chinese, select **English** at the bottom of the sidebar. Select **Open library** and choose the folder directly containing your numbered model directories, or an empty folder to start a new library. Forge3D saves the selected path as `root` in the configuration file. Switching libraries leaves files in place.
 
-**An unindexed library opens in read-only preview mode.** Check the directory before selecting **Build index** in the sidebar. This creates `.forge3d/library.db` without moving originals or generating `model.yaml` files for every model. The gallery refreshes automatically while the window is active and no dialog or unsaved edits are pending.
+**An unindexed library opens in read-only preview mode.** Check the directory before selecting **Build index** in the sidebar. This creates `.forge3d/library.db` without moving originals or generating `model.yaml` files for every model. The gallery refreshes automatically while the window is active and no dialog or unsaved edits are pending. If you start an edit or import first, confirm **Build index and continue**. Forge3D checks the selection again and stops if the target changed.
 
 The same application can serve Codex and Claude Code over MCP without opening a window. Use the robot icon next to **Open library** to [set up agents](#set-up-codex-and-claude-code).
 
@@ -25,9 +25,10 @@ Starting with 0.3.0, open the desktop app directly. Forge3D no longer starts a w
 | --- | --- | --- |
 | Default workspace | `~/Forge3D` | `%USERPROFILE%\Forge3D` |
 | Optional configuration | `~/.config/forge3d/config.yaml` | `%USERPROFILE%\.config\forge3d\config.yaml` |
+| Desktop preferences | `~/.config/forge3d/desktop.json` | `%USERPROFILE%\.config\forge3d\desktop.json` |
 | Default editor lookup | Launch Services by app name | Registry, then standard installation folders |
 
-The library folder must exist. Forge3D uses the folder specified by `--root` first, then `root` in the configuration file, then the default workspace.
+The library folder must exist. Forge3D uses the folder specified by `--root` first, then `root` in the configuration file, then the default workspace. If the configuration cannot be read, correct the file indicated in the window and click **Retry**. Launching the desktop app again activates its existing window. MCP clients always start separate processes.
 
 Forge3D looks up each slicer separately. To override automatic lookup, set the path to that application in `config.yaml`. All fields are optional. For example, on macOS you can use the following settings.
 
@@ -78,11 +79,13 @@ The installer is `target/release/bundle/nsis/Forge3D_<version>_<arch>-setup.exe`
 
 ## Browse the library
 
-Use the controls at the bottom of the sidebar to switch between English and Simplified Chinese or change the theme. By default the app follows the system appearance. Model names, filenames and paths keep their original text.
+The app starts in your system language when supported. Use the controls at the bottom of the sidebar to change the language or theme. Forge3D remembers those choices, the layout, sort order, last successful Fork action and window position and size.
 
-Search by name, number, author, category or tag. Filter by category, favorites or models with video. Click a model to preview its files, images, videos and notes in the read-only right panel. Choose **View details**, double-click the card or press `Enter` to edit. **Back to library** or `Esc` returns to the same selection and scroll position. Save or discard any pending notes first.
+Search by name, number, author, category, tag or relative file path. You can combine a category, favorites, videos and file status. Filter for working copies, originals only or items that need review. Switch between standard thumbnails, large thumbnails and a list, and sort by number, name or last modification. **Recently opened** lists models successfully opened in a slicer from this desktop app, newest first, separately for each library.
 
-With the gallery focused, use the arrow keys to move between models. On macOS, use `⌘F` to search, `⌘S` to save notes on the detail page, `⌘B` to toggle the sidebar and `⌘I` to toggle the preview panel. On Windows, use `Ctrl` in place of `⌘`.
+Click a model for a read-only preview. Choose **View details**, double-click the card or press `Enter` to edit. **Back to library** or `Esc` returns to the same selection and scroll position. Save or discard any pending notes first.
+
+With the gallery focused, use the arrow keys to move between models. On macOS, use `⌘F` or `⌘K` to search, `⌘S` to save notes on the detail page, `⌘B` to toggle the sidebar and `⌘I` to toggle the preview panel. On Windows, use `Ctrl` in place of `⌘`.
 
 ## Edit a working copy
 
@@ -90,15 +93,15 @@ After building the index, select **Import model** or drop 3MF files into the gal
 
 1. Open the model's detail page. Files are grouped into original models, working copies, videos, images, other projects and other attachments. Select a project to see its preview and actions. Check filenames carefully because projects with different settings can have identical previews.
 2. Select **Fork** on an original or a working copy and name the new file. Choose **Open in Bambu Studio**, **Open in OrcaSlicer**, the file manager, or **Create copy only**. Confirm with **Create copy**.
-3. To reopen a working copy, select it and choose **Bambu Studio** or **OrcaSlicer**. Save in the slicer with `⌘S` on macOS or `Ctrl+S` on Windows. If you use **Save As** in the same model's `working/` directory, the new file appears in the list on refresh.
+3. To reopen a working copy, select it and choose **Bambu Studio** or **OrcaSlicer**. Save in the slicer with `⌘S` on macOS or `Ctrl+S` on Windows. If you use **Save As** in the same model's `working/` directory, the new file appears in the list on refresh. If you pinned a preferred working copy, use the open menu on the card or list row to send it directly to either slicer.
 
-Click the preview to browse embedded photos, print plates and attached images. Use the thumbnail strip or arrow keys, then press `Esc` to return. On the detail page you can also edit model information, toggle favorites, choose a cover or pin a preferred working copy.
+Click the preview to browse embedded photos, print plates and attached images. Use the thumbnail strip or arrow keys, then press `Esc` to return. On the detail page you can also edit model information, toggle favorites, choose a cover or pin a preferred working copy. Select a 3MF to see its embedded title, author and plate count. Click the plate count to browse that project's plates separately. **Automatic cover** clears a custom cover even if the file is missing or unreadable.
 
 Forge3D sends only working copies to either slicer. File permissions stay unchanged, so you can still overwrite an original if you open it directly from Finder or File Explorer. **Fork copies only what you have saved to disk.** To keep the current version, fork it before overwriting the working copy. Forge3D has no automatic snapshots or rollback.
 
 ## Record changes to a working file
 
-Select a working copy on the detail page. In **Working file notes**, describe what you changed, such as “Enlarged the mounting holes by 0.2 mm and switched to PETG.” Click **Save notes**. To remove the notes, clear the field and save. Return to the model overview to edit **Model notes** separately.
+The first line of each working copy’s notes appears under its filename. On the detail page, click **Add notes** or **Edit notes** beside the copy. Forge3D focuses **Working file notes** and shows the file path above the editor. Describe what changed, such as “Enlarged the mounting holes by 0.2 mm and switched to PETG.” Click **Save notes**. To remove the notes, clear the field and save. Return to the model overview to edit **Model notes** separately.
 
 Each working copy has its own notes in `model.yaml`. Saving the project in a slicer keeps its notes. A new fork starts with empty notes. Deleting the file through Forge3D clears its notes, even if you later restore the 3MF from the system trash.
 
@@ -123,11 +126,11 @@ Open the model's detail page and select **Assets** beside **Files**. Choose or d
 **Images** and **Videos** have separate page controls. Each shows a single thumbnail with file details or a grid of up to two rows per page. Click a thumbnail to open a popup. Press `Esc` to close it. Your selected project and draft notes stay in place.
 
 - In **Images**, use the thumbnail strip or left and right arrow keys to browse image attachments. You can set the displayed photo as the model cover.
-- In **Videos**, press `Space` to pause or resume and use the timeline to seek. You can also open a video from the read-only preview panel.
+- In **Videos**, press `Space` to pause or resume and use the timeline to seek. You can also open a video from the read-only preview panel. Use the speaker button to mute or unmute an audio track. Playback uses AVFoundation on macOS and MediaPlayer on Windows. Format and sound support depend on installed system codecs. Non-fragmented H.264 MP4 files can fall back to silent playback.
 
 | File type | Supported extensions | What you can do |
 | --- | --- | --- |
-| Print videos | MP4, MOV, M4V, WebM | Silent playback and seeking for non-fragmented H.264 MP4 |
+| Print videos | MP4, MOV, M4V, WebM | Thumbnails, playback, seeking and audio when supported by the system |
 | Photos | JPG, JPEG, PNG, GIF, WebP, BMP | Preview supported images up to 16 MiB and select a cover |
 | Other video and photo formats | AVI, MKV, HEIC, HEIF | Save a copy or reveal the file |
 | Documents and archives | PDF, TXT, MD, ZIP | Save a copy or reveal the file |
@@ -139,13 +142,13 @@ In the photo or video viewer on the detail page, choose **Save as…** to copy a
 
 Open **Filaments** and select **Add filament**. Enter the brand, material, color and quantity. You can add up to 100 matching spools at once. Each starts sealed and gets its own number. Select an existing product and choose **Restock** to add spools with its specifications and photos. You can enter an optional price per spool.
 
-The optional **Product code** preserves leading zeros and letter case. Different codes identify separate products even if brand, material and color match. Search by any of these fields and combine the material filter with **Out of stock**.
+The optional **Product code** preserves leading zeros and letter case. Different codes identify separate products even if brand, material and color match. Search by any of these fields and combine the material filter with **Out of stock**. **Out of stock** matches products whose spools are all empty. The MCP filter `status=empty` returns individual empty spools, even when there is other stock.
 
 Select a product to see its specifications, samples and individual spools. The pencil beside the product name edits shared details for all its spools. Editing keeps the same product directory. Forge3D rejects changes that would merge two products.
 
 - **Spools** — Select **Open** when you start using a spool and **Empty** when you finish it. Empty spools appear in gray at the bottom and remain editable. Stock counts include sealed spools and spools in use. Purchase totals include recorded prices for empty spools too. Use one currency throughout the library.
-- **Weighing** — Use the pencil on a spool row to edit its price, status or latest weighing. Enter the net filament weight in whole grams, excluding the empty spool, and the weighing date. To remove the reading, clear both fields and save. Slicing and printing never change stock or estimate remaining weight.
-- **Photos** — Select **Add photos** in the product details or **Add samples** when adding a filament. Use the arrows to browse photos. The first image is the cover and new images appear at the end. Removing a photo detaches it from every matching spool and keeps the file on disk. Select up to 16 JPEG, PNG or WebP files at once, up to 16 MiB and 25 megapixels each and 64 MiB total. After an agent updates the inventory, use **Refresh** to see its changes.
+- **Weighing** — Edit the spool and enter the net filament weight in whole grams, excluding the empty spool. Changing the weight sets the date to today. Adjust it to the actual weighing date if needed, or clear the weight and save to remove the reading. Slicing and printing never change stock or estimate remaining weight.
+- **Photos** — Select **Add photos** in the product details or **Add samples** when adding a filament. Use thumbnails or the left and right arrow keys to browse. When editing shared details, preview new photos, undo individual selections or mark multiple photos for removal. The first image is the cover and new images appear at the end. Removing a photo detaches it from every matching spool and keeps the file on disk. Select up to 16 JPEG, PNG or WebP files at once, up to 16 MiB and 25 megapixels each and 64 MiB total. If an agent changes the inventory during an edit, review your draft before discarding it and reloading the latest inventory.
 
 Use the trash icon on a spool row to delete just that spool. To delete an entire product, select **Delete filament** in the details. Review the scope before confirming. Deleting the last spool removes the product from inventory. Forge3D excludes deleted spools from stock and purchase totals, reserves their IDs and keeps their records and images on disk. Use **Empty** to retain a used-up spool in the list.
 
@@ -253,6 +256,8 @@ For `delete_filament`, pass `revision` and `id`. A numeric spool ID removes one 
 
 ### Edit models through MCP
 
+The `query` in `search_models` can include a relative file path such as `working/Variant.3mf`. You can combine it with `category` and `favorite`.
+
 To update metadata, file notes, or the preferred file, include the `revision` returned by the model details request. If you receive `METADATA_CONFLICT`, reload the details and merge your changes.
 
 Call `get_model` and find the working file by its relative `path`. Its optional `files[].notes` field describes the changes to that copy. Call `set_file_notes` with `number`, `path`, `revision`, and `notes`. Pass `""` to clear the notes. The response contains the updated model and revision. The top-level `notes` field belongs to the whole model and is edited with `update_model`.
@@ -267,11 +272,12 @@ Omitting `path` when opening a project selects the preferred working copy. If it
 
 Shared operations live in `crates/core/`. The GPUI desktop interface and MCP server live in `crates/desktop/`. Rebuild and relaunch the app after interface changes.
 
-On macOS, run `make test` for the Rust checks and `make smoke` to exercise the native window in a disposable library. The window test requires a desktop session, Python 3 and FFmpeg with libx264. On Windows, build the test executable in its own directory and run the same test.
+On macOS, run `make test` for the Rust checks and `make smoke` to verify MCP and native window edits against the same disposable library. The window test requires a desktop session, Python 3 and FFmpeg with libx264 and AAC. On Windows, build the test executable in its own directory and run the same test.
 
 ```powershell
+cargo build --locked -p forge3d
 cargo build --locked -p forge3d --features smoke --target-dir target/smoke
-python crates/desktop/smoke.py target/smoke/debug/forge3d.exe
+python -B crates/desktop/smoke.py target/smoke/debug/forge3d.exe target/debug/forge3d.exe
 ```
 
 Run these Rust checks on either platform.

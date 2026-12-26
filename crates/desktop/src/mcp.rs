@@ -256,7 +256,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Search by name, number, author, or tag. Filter by category or favorites."
+        description = "Search by name, number, author, category, tag or relative file path. Combine category and favorite filters."
     )]
     async fn search_models(&self, Parameters(q): Parameters<SearchInput>) -> ToolResult {
         self.call(move |root| search(root, q)).await
@@ -721,6 +721,14 @@ mod tests {
         let dir = library_root.join(m["dir"].as_str().unwrap());
         let path = created["path"].as_str().unwrap();
         assert_eq!(path, "working/副本.3mf");
+        let by_path = call(
+            &mut client,
+            "search_models",
+            json!({"query":r"WORKING\副本.3mf"}),
+            false,
+        )
+        .await;
+        assert_eq!(by_path["models"][0]["number"], "034");
         let copy = dir.join(path);
         let mut zip = zip::ZipWriter::new_append(Cursor::new(fs::read(&copy).unwrap())).unwrap();
         zip.set_comment("Edited locally");
