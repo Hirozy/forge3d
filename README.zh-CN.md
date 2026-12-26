@@ -273,3 +273,33 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 在桌面环境中运行 `node ui/desktop.mjs native`，可在隔离窗口中验证系统 WebView、模型图库和 Agent 初始化。在命令末尾加上本地 MP4 文件路径，可同时测试视频播放和进度跳转。测试会将视频复制到临时库。
 
 请用独立临时库测试写入。要验证外部保存，可在上述临时库中修改副本，检查保存后文件数是否保持不变，再另存为新文件并确认列表新增一项。最后重建索引，检查推荐文件及副本来源是否保留。
+
+### GPUI 实验版桌面应用
+
+GPUI 版优先适配 macOS，同时支持 Windows。它位于独立的 Cargo 工作区 `experiments/gpui/`，与默认的 Tauri 版共用 Rust 核心和 MCP 工具。**两个版本指向同一路径时会修改同一份模型库。** 体验实验版时建议使用临时库。
+
+- 在侧边栏建立索引后即可编辑。点击「导入模型」或将 3MF 文件拖入窗口，可新建模型或给当前模型追加原件。
+- 在详情面板编辑模型信息、收藏、添加附件，或选中工程后点击「Fork」。工作副本可用 Bambu Studio 或 OrcaSlicer 打开，也可设为推荐文件、单独记录备注或移入系统废纸篓。
+- 点击预览图放大，使用缩略图条或左右方向键浏览 3MF 内嵌图片、打印盘和图片附件，按 `Esc` 返回。视频预览目前支持非分片 H.264 MP4，播放时无声。
+- 「耗材库」按款式归集料卷。可以管理共享图片和规格、补货、记录称重并编辑单卷信息。
+- 点击「切换模型库」旁的机器人图标，预览并确认 Agent 配置。配置使用当前 GPUI 程序的绝对路径，移动应用后需重新执行「强制更新」。手动切换模型库会保存两个版本共用的默认路径。
+
+图库默认跟随系统外观，可在侧边栏底部切换主题和语言。焦点在图库中时，用方向键选择模型。在 macOS 上按 `⌘F` 搜索、`⌘S` 保存备注、`⌘B` 切换侧边栏、`⌘I` 切换详情面板。Windows 上将 `⌘` 换成 `Ctrl`。
+
+在 **macOS** 上安装 Xcode 和 Metal 工具链后，从项目根目录运行以下命令。
+
+| 命令 | 结果 |
+| --- | --- |
+| `make gpui` | 构建 `target/gpui/debug/Forge3D GPUI.app`。 |
+| `make gpui-release` | 在 `target/gpui/release/` 下生成 `Forge3D GPUI.app` 和 `Forge3D-GPUI-macOS.zip`。 |
+| `make gpui-test` | 检查格式，运行 Rust 测试和 Clippy。 |
+| `make gpui-smoke` | 在临时库中测试原生窗口，结束后自动清理。需要 Python 3 和支持 libx264 的 FFmpeg。 |
+
+运行 `target/gpui/debug/forge3d-gpui --root "/path/to/test-library"` 启动调试版。也可先运行 `python3 experiments/gpui/fixtures.py` 生成临时库，将输出的路径传给 `--root`。
+
+在 **Windows** 上使用 MSVC 工具链，将示例路径替换为测试库目录。
+
+```powershell
+cargo build --release --locked --manifest-path experiments/gpui/Cargo.toml --target-dir target/gpui
+.\target\gpui\release\forge3d-gpui.exe --root 'C:\Temp\Forge3D-Test'
+```

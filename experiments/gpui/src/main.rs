@@ -1,0 +1,590 @@
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "smoke")),
+    windows_subsystem = "windows"
+)]
+
+mod album;
+mod ingest;
+mod inventory;
+mod library;
+// Both front ends serve the same tools, schemas and stdio protocol.
+#[path = "../../../crates/desktop/src/mcp.rs"]
+mod mcp;
+mod model_ops;
+mod player;
+mod preview;
+mod setup;
+#[cfg(feature = "smoke")]
+mod smoke;
+mod ui;
+mod video;
+
+use forge3d_core::{Library, config, scan};
+use gpui_kit::{
+    component::{
+        Theme, ThemeMode,
+        input::{InputEvent, InputState, TextareaState},
+    },
+    prelude::*,
+    *,
+};
+use library::{Draft, Filter};
+use player::Player;
+use std::{env, path::PathBuf, time::Duration};
+
+struct Destination {
+    number: String,
+    path: Option<String>,
+    notice: Option<String>,
+}
+
+struct Gallery {
+    inventory: Option<Entity<inventory::InventoryView>>,
+    model_dialog: Option<model_ops::ModelDialog>,
+    import_dialog: Option<ingest::ImportDialog>,
+    setup: Option<setup::Setup>,
+    lightbox: bool,
+    slide: usize,
+    dialog_visible: bool,
+    root: PathBuf,
+    library: Library,
+    visible: Vec<usize>,
+    filter: Filter,
+    search: Entity<InputState>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    columns: usize,
+    show_sidebar: bool,
+    show_details: bool,
+    expanded: bool,
+    theme: Option<ThemeMode>,
+    selected: Option<usize>,
+    file: Option<usize>,
+    notes: Entity<TextareaState>,
+    draft: Option<Draft>,
+    player: Option<Entity<Player>>,
+    cache: preview::Cache,
+    busy: bool,
+    saving: bool,
+    notice: Option<String>,
+    zh: bool,
+}
+
+impl Gallery {
+    fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |view, cx| view.can_leave(cx))
+                .unwrap_or(true)
+        });
+        Theme::sync_system_appearance(Some(window), cx);
+        cx.observe_window_appearance(window, |view, window, cx| {
+            if view.theme.is_none() {
+                Theme::sync_system_appearance(Some(window), cx);
+            }
+        })
+        .detach();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、编号、标签"));
+        let notes = cx.new(|cx| TextareaState::new(window, cx).rows(3));
+        cx.subscribe_in(&search, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refilter(window, cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&notes, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let mut view = Self {
+            inventory: None,
+            model_dialog: None,
+            import_dialog: None,
+            setup: None,
+            lightbox: false,
+            slide: 0,
+            dialog_visible: false,
+            root,
+            library: Library::default(),
+            visible: Vec::new(),
+            filter: Filter::All,
+            search,
+            focus,
+            scroll: UniformListScrollHandle::new(),
+            columns: 0,
+            show_sidebar: true,
+            show_details: true,
+            expanded: false,
+            theme: None,
+            selected: None,
+            file: None,
+            notes,
+            draft: None,
+            player: None,
+            cache: preview::Cache::default(),
+            busy: false,
+            saving: false,
+            notice: None,
+            zh: true,
+        };
+        view.refresh(false, window, cx);
+        #[cfg(not(feature = "smoke"))]
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                if this
+                    .update_in(cx, |view, window, cx| {
+                        if window.is_window_active()
+                            && view.notice.is_none()
+                            && !view.dirty(cx)
+                            && view.player.is_none()
+                            && view.inventory.is_none()
+                            && !view.modal_open()
+                        {
+                            view.refresh(false, window, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        #[cfg(feature = "smoke")]
+        smoke::start(window, cx);
+        view
+    }
+
+    fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
+        if self.zh { zh } else { en }
+    }
+
+    fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme = match self.theme {
+            None if Theme::global(cx).is_dark() => Some(ThemeMode::Light),
+            None => Some(ThemeMode::Dark),
+            Some(mode) if mode.is_dark() == ThemeMode::from(window.appearance()).is_dark() => None,
+            Some(ThemeMode::Dark) => Some(ThemeMode::Light),
+            Some(ThemeMode::Light) => Some(ThemeMode::Dark),
+        };
+        Theme::change(
+            self.theme.unwrap_or_else(|| window.appearance().into()),
+            Some(window),
+            cx,
+        );
+    }
+
+    fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_details {
+            if !self.can_leave(cx) {
+                return;
+            }
+            if self.player.is_some() {
+                self.select(self.selected, None, window, cx);
+            }
+        }
+        self.show_details = !self.show_details;
+        cx.notify();
+    }
+
+    fn navigate(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inventory.is_some()
+            || self.modal_open()
+            || !self.focus.is_focused(window)
+            || event.keystroke.modifiers != Modifiers::default()
+        {
+            return;
+        }
+        let Some(current) = self.visible.iter().position(|&i| self.selected == Some(i)) else {
+            return;
+        };
+        let next = match event.keystroke.key.as_str() {
+            "left" => current.saturating_sub(1),
+            "right" => current + 1,
+            "up" => current.saturating_sub(self.columns),
+            "down" => current + self.columns,
+            _ => return,
+        }
+        .min(self.visible.len() - 1);
+        if current != next && self.can_leave(cx) {
+            self.select(Some(self.visible[next]), None, window, cx);
+            self.scroll
+                .scroll_to_item(next / self.columns, ScrollStrategy::Nearest);
+            cx.stop_propagation();
+        }
+    }
+
+    fn dirty(&self, cx: &App) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|d| self.notes.read(cx).value().as_ref() != d.original)
+    }
+
+    fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.saving || self.modal_open() {
+            return false;
+        }
+        if let Some(view) = &self.inventory {
+            return view.update(cx, |v, cx| v.can_leave(cx));
+        }
+        if self.dirty(cx) {
+            self.notice = Some(
+                self.t(
+                    "请先保存或放弃当前备注。",
+                    "Save or discard your notes first.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn choose_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.can_leave(cx) {
+            return;
+        }
+        let dialog = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.t("选择模型库", "Choose library").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = dialog.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |view, window, cx| {
+                    if view.busy || !view.can_leave(cx) {
+                        return;
+                    }
+                    if let Err(error) = config::save_root(&path) {
+                        view.notice = Some(error.localized(view.zh).message);
+                        cx.notify();
+                        return;
+                    }
+                    view.inventory = None;
+                    view.root = path;
+                    view.library = Library::default();
+                    view.cache.clear(cx);
+                    view.visible.clear();
+                    view.scroll = UniformListScrollHandle::new();
+                    view.filter = Filter::All;
+                    view.search.update(cx, |s, cx| s.set_value("", window, cx));
+                    view.select(None, None, window, cx);
+                    view.refresh(false, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn refresh(&mut self, index: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.scan_library(index, None, window, cx);
+    }
+
+    fn rescan_after(
+        &mut self,
+        number: String,
+        path: Option<String>,
+        notice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_details = true;
+        self.focus.focus(window, cx);
+        self.scan_library(
+            false,
+            Some(Destination {
+                number,
+                path,
+                notice,
+            }),
+            window,
+            cx,
+        );
+    }
+
+    fn scan_library(
+        &mut self,
+        index: bool,
+        target: Option<Destination>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || !self.can_leave(cx) {
+            return;
+        }
+        self.busy = true;
+        self.notice = None;
+        let root = self.root.clone();
+        // An ordinary refresh is read-only, even if the library already has an index.
+        let rebuild = index && self.library.indexed;
+        let job = cx.background_spawn(async move {
+            if rebuild {
+                scan::rebuild(&root)
+            } else {
+                scan::scan(&root, index)
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.busy = false;
+                // A user may have started typing while the scan was in flight.
+                if view.dirty(cx) || view.saving || view.modal_open() {
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Err(e) => {
+                        let message = e.localized(view.zh).message;
+                        view.notice = Some(match target {
+                            None => message,
+                            Some(t) => format!(
+                                "{} {} · {}",
+                                t.notice.unwrap_or_else(|| view
+                                    .t("已写入，刷新失败", "Saved, refresh failed")
+                                    .to_owned()),
+                                t.path.as_deref().unwrap_or(&t.number),
+                                message
+                            ),
+                        });
+                    }
+                    Ok(library) => {
+                        let prior = view.selected.map(|i| &view.library.models[i]);
+                        let selection = if let Some(t) = &target {
+                            library.models.iter().position(|m| m.number == t.number)
+                        } else {
+                            prior.and_then(|m| library.models.iter().position(|n| n.dir == m.dir))
+                        };
+                        let file = selection.and_then(|i| {
+                            let path = if let Some(t) = &target {
+                                t.path.as_deref()?
+                            } else {
+                                prior?.files.get(view.file?)?.path.as_str()
+                            };
+                            library.models[i].files.iter().position(|f| f.path == path)
+                        });
+                        view.library = library;
+                        view.visible = library::matches(
+                            &view.library,
+                            &view.filter,
+                            &view.search.read(cx).value(),
+                        );
+                        if target.is_some() && selection.is_some_and(|i| !view.visible.contains(&i))
+                        {
+                            view.filter = Filter::All;
+                            view.search
+                                .update(cx, |state, cx| state.set_value("", window, cx));
+                            view.visible = (0..view.library.models.len()).collect();
+                        }
+                        let selected = selection
+                            .filter(|i| view.visible.contains(i))
+                            .or_else(|| view.visible.first().copied());
+                        let file = file.filter(|_| selection == selected);
+                        if let Some(warning) = view.library.warnings.first() {
+                            view.notice = Some(
+                                if view.zh {
+                                    view.library.zh_warnings.first().unwrap_or(warning)
+                                } else {
+                                    warning
+                                }
+                                .clone(),
+                            );
+                        }
+                        let slide = view.slide;
+                        let same_file =
+                            selection == selected && file.is_some() == view.file.is_some();
+                        view.select(selected, file, window, cx);
+                        if let Some(t) = target {
+                            if t.notice.is_some() {
+                                view.notice = t.notice;
+                            }
+                            if let Some(pos) =
+                                view.visible.iter().position(|i| Some(*i) == selected)
+                            {
+                                view.scroll.scroll_to_item(
+                                    pos / view.columns.max(1),
+                                    ScrollStrategy::Nearest,
+                                );
+                            }
+                        } else if same_file {
+                            view.slide = slide;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn refilter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.visible = library::matches(&self.library, &self.filter, &self.search.read(cx).value());
+        self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+        if !self.saving
+            && !self.dirty(cx)
+            && !self.selected.is_some_and(|i| self.visible.contains(&i))
+        {
+            self.select(self.visible.first().copied(), None, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn select(
+        &mut self,
+        selected: Option<usize>,
+        file: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = selected;
+        self.file = file;
+        self.slide = 0;
+        self.lightbox = false;
+        self.player = None;
+        self.draft = selected.map(|i| {
+            let m = &self.library.models[i];
+            let entry = file.and_then(|n| m.files.get(n));
+            if let Some(f) = entry.filter(|f| f.group == "video") {
+                self.player = Some(cx.new(|cx| {
+                    Player::new(self.root.clone(), m.clone(), f.clone(), self.zh, window, cx)
+                }));
+            }
+            Draft::new(m, entry)
+        });
+        let text = self
+            .draft
+            .as_ref()
+            .map(|d| d.original.clone())
+            .unwrap_or_default();
+        if self.notes.read(cx).value().as_ref() != text {
+            self.notes
+                .update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.saving || !self.library.indexed || !self.dirty(cx) {
+            return;
+        }
+        let (Some(index), Some(draft)) = (self.selected, self.draft.clone()) else {
+            return;
+        };
+        if self.library.models[index].read_only {
+            return;
+        }
+        let text = self.notes.read(cx).value().to_string();
+        let root = self.root.clone();
+        self.saving = true;
+        self.notice = None;
+        let job = cx.background_spawn(async move { draft.save(&root, text) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.saving = false;
+                match result {
+                    Ok(model) => {
+                        let file = view.file.and_then(|old| {
+                            let path = &view.library.models[index].files[old].path;
+                            model.files.iter().position(|f| &f.path == path)
+                        });
+                        view.library.models[index] = model;
+                        view.select(Some(index), file, window, cx);
+                        if !view.visible.contains(&index) {
+                            view.refilter(window, cx);
+                        }
+                    }
+                    Err(e) => view.notice = Some(e.localized(view.zh).message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+gpui_kit::actions!(
+    forge3d,
+    [Quit, Find, SaveNotes, ToggleSidebar, ToggleDetails]
+);
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let (root, command) = match args.as_slice() {
+        [flag, path, rest @ ..] if flag == "--root" && !path.is_empty() => {
+            (Some(PathBuf::from(path)), rest)
+        }
+        _ => (None, args.as_slice()),
+    };
+    if cfg!(feature = "smoke") && (root.is_none() || !command.is_empty()) {
+        return Err("Expected --root <fixture library>".into());
+    }
+    let root = config::resolve_root(root)?;
+    match command {
+        [] => {}
+        [arg] if arg == "mcp" => {
+            tokio::runtime::Runtime::new()?.block_on(mcp::serve(root))?;
+            return Ok(());
+        }
+        _ => return Err("Unsupported Forge3D launch arguments.".into()),
+    }
+    #[cfg(feature = "smoke")]
+    smoke::check_root(&root)?;
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            #[cfg(target_os = "macos")]
+            cx.bind_keys([
+                KeyBinding::new("cmd-f", Find, None),
+                KeyBinding::new("cmd-s", SaveNotes, None),
+                KeyBinding::new("cmd-b", ToggleSidebar, None),
+                KeyBinding::new("cmd-i", ToggleDetails, None),
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-w", Quit, None),
+            ]);
+            #[cfg(not(target_os = "macos"))]
+            cx.bind_keys([
+                KeyBinding::new("ctrl-f", Find, None),
+                KeyBinding::new("ctrl-s", SaveNotes, None),
+                KeyBinding::new("ctrl-b", ToggleSidebar, None),
+                KeyBinding::new("ctrl-i", ToggleDetails, None),
+            ]);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(1260.), px(824.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(940.), px(640.))),
+                    #[cfg(target_os = "macos")]
+                    window_background: WindowBackgroundAppearance::Blurred,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Forge3D".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| Gallery::new(root, window, cx)),
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+    Ok(())
+}

@@ -45,3 +45,32 @@ ui/node_modules/.package-lock.json: ui/package-lock.json ui/package.json
 
 ui: ui/node_modules/.package-lock.json
 	npm --prefix ui run build
+
+# The GPUI experiment has its own workspace, lockfile and build outputs.
+.PHONY: gpui gpui-release gpui-test gpui-smoke
+GPUI_MANIFEST := experiments/gpui/Cargo.toml
+GPUI_OUT := $(CARGO_TARGET_DIR)/gpui
+GPUI_ARGS = --manifest-path $(GPUI_MANIFEST) --locked --target-dir "$(GPUI_OUT)"
+
+gpui:
+	$(CARGO) build $(GPUI_ARGS)
+	@if [ "$$(uname -s)" = Darwin ]; then sh experiments/gpui/macos.sh "$(GPUI_OUT)/debug"; fi
+
+gpui-release:
+	$(CARGO) build $(GPUI_ARGS) --release
+	@if [ "$$(uname -s)" = Darwin ]; then \
+		sh experiments/gpui/macos.sh "$(GPUI_OUT)/release" && \
+		ditto -c -k --sequesterRsrc --keepParent "$(GPUI_OUT)/release/Forge3D GPUI.app" \
+			"$(GPUI_OUT)/release/Forge3D-GPUI-macOS.zip"; \
+	fi
+
+gpui-test:
+	$(CARGO) fmt --manifest-path $(GPUI_MANIFEST) --all -- --check
+	$(CARGO) test $(GPUI_ARGS)
+	$(CARGO) clippy $(GPUI_ARGS) --all-targets -- -D warnings
+
+# The smoke binary drives the UI and must never replace the regular app.
+gpui-smoke: GPUI_OUT := $(CARGO_TARGET_DIR)/gpui/smoke
+gpui-smoke:
+	$(CARGO) build $(GPUI_ARGS) --features smoke
+	python3 experiments/gpui/smoke.py "$(GPUI_OUT)/debug/forge3d-gpui"

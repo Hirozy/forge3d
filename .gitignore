@@ -4,3 +4,5 @@
 /target/
 
 /crates/desktop/gen/
+/experiments/gpui/target/
+/experiments/gpui/__pycache__/

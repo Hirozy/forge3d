@@ -273,3 +273,33 @@ On either platform, run `node ui/desktop.mjs smoke` to exercise both languages a
 Run `node ui/desktop.mjs native` in a desktop session to check the system WebView, model gallery and Agent setup in an isolated window. Pass a local MP4 file as the last argument to also test video playback and seeking. The test copies the video into its temporary library.
 
 Use an isolated temporary library for write tests. To check external saves manually, edit a working copy in the temporary library. Saving over the same file should leave the file count unchanged. Saving under a new name should add an entry. Finally, rebuild the index and check that the preferred file and fork origins are still present.
+
+### Experimental GPUI desktop app
+
+The macOS-first GPUI app also runs on Windows. It uses the Rust core and the same MCP tools as the default Tauri build. The separate Cargo workspace lives in `experiments/gpui/`. **Both apps edit the same library when given the same path.** Use a test library to try the prototype.
+
+- In the sidebar, build the index to enable edits. Use **Import model** or drop 3MF files into the window. You can import a new model or append originals to the selected model.
+- In the details panel, edit metadata, toggle favorites, attach files, or select a project and choose **Fork**. Open working copies in Bambu Studio or OrcaSlicer, set a preferred file, save notes or move a copy to the system trash.
+- Click the preview to browse embedded images, print plates and attached photos. Use the thumbnail strip or arrow keys, then press `Esc` to return. Video preview currently supports non-fragmented H.264 MP4 without audio.
+- **Filaments** groups spools by product. Manage shared photos and specifications, restock, record weights and edit individual spools.
+- The robot icon beside **Open library** previews agent setup before writing files. Setup uses the absolute path to the GPUI executable. Repeat setup with **Force update** after moving the app. Choosing another library saves the default path shared by both apps.
+
+The gallery follows the system appearance. Use the controls at the bottom of the sidebar to change the theme or language. With the gallery focused, use the arrow keys to move between models. On macOS, use `⌘F` to search, `⌘S` to save notes, `⌘B` to toggle the sidebar and `⌘I` to toggle details. On Windows, use `Ctrl` in place of `⌘`.
+
+On **macOS**, install Xcode with the Metal toolchain. Run these commands from the project root.
+
+| Command | Result |
+| --- | --- |
+| `make gpui` | Build `target/gpui/debug/Forge3D GPUI.app`. |
+| `make gpui-release` | Create `Forge3D GPUI.app` and `Forge3D-GPUI-macOS.zip` in `target/gpui/release/`. |
+| `make gpui-test` | Check formatting, run Rust tests and run Clippy. |
+| `make gpui-smoke` | Test the native window in a disposable library. Requires Python 3 and FFmpeg with libx264. |
+
+To try the debug build, run `target/gpui/debug/forge3d-gpui --root "/path/to/test-library"`. You can generate a temporary library with `python3 experiments/gpui/fixtures.py` and use the printed path for `--root`.
+
+On **Windows**, use the MSVC toolchain and replace the example path with your test library.
+
+```powershell
+cargo build --release --locked --manifest-path experiments/gpui/Cargo.toml --target-dir target/gpui
+.\target\gpui\release\forge3d-gpui.exe --root 'C:\Temp\Forge3D-Test'
+```
