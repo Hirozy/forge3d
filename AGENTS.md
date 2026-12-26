@@ -17,8 +17,16 @@ checkout to update this file.
   changing directories. For `~/Forge3D/Models`, agent setup belongs in the
   parent workspace `~/Forge3D`.
 - Treat model files and `model.yaml` as the source of truth. The SQLite index
-  is rebuildable. Preserve unknown YAML fields, explicit clears, leading zeros
-  in model numbers and the distinction between model notes and file notes.
+  is rebuildable. Preserve unknown YAML fields, explicit clears and the
+  distinction between model notes and file notes.
+- Discover models by `model.yaml` in top-level directories. Preserve its
+  stable UUID `id` across edits, scans and index rebuilds. Missing, invalid
+  or duplicate IDs make a model read-only. Use the UUID from `search_models`
+  for MCP model operations. Spool IDs and print plate numbers remain numeric.
+- Derive a single portable directory name from the display name using the
+  helpers in `import.rs`. Append ` (2)`, ` (3)`, etc. on collisions and for
+  reserved workspace names.
+  Keep the display name intact. Scans and metadata edits leave paths alone.
 - Keep original 3MFs intact, including those directly in a model directory.
   Import by copying. Fork independent files into `working/`. Only working
   projects may be opened in a slicer or moved to system trash. Never fall

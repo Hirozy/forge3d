@@ -14,6 +14,7 @@ pub mod transfer;
 mod types;
 pub mod uploads;
 
+pub use metadata::model_uuid;
 use std::path::Path;
 pub use types::*;
 
@@ -21,6 +22,6 @@ pub fn search(root: &Path, filter: SearchInput) -> Result<Library> {
     Ok(filter.filter(scan::scan(root, false)?))
 }
 
-pub fn details(root: &Path, number: &str) -> Result<Model> {
-    scan::scan(root, false)?.find(number).cloned()
+pub fn details(root: &Path, id: &str) -> Result<Model> {
+    scan::scan(root, false)?.find(id).cloned()
 }

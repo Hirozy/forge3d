@@ -121,7 +121,7 @@ fn append(
 ) -> CoreResult<String> {
     require_index(root)?;
     validate_source(source, mode)?;
-    let current = details(root, &target.number)?;
+    let current = details(root, &target.id)?;
     if current.dir != target.dir || current.revision != target.revision || current.read_only {
         return Err(AppError::new(
             "METADATA_CONFLICT",
@@ -141,7 +141,7 @@ fn append(
     } else {
         (Destination::Originals, "originals")
     };
-    source.copy_into(root, &target.number, destination, name, progress)?;
+    source.copy_into(root, &target.id, destination, name, progress)?;
     Ok(format!("{folder}/{name}"))
 }
 
@@ -167,7 +167,7 @@ impl Gallery {
         let target = selected
             .filter(|&i| self.in_detail && self.selected == Some(i))
             .and_then(|i| self.library.models.get(i))
-            .filter(|m| !m.read_only)
+            .filter(|m| !m.read_only && !m.id.is_empty())
             .cloned();
         if mode != Mode::New && target.is_none() {
             self.notice = Some(
@@ -343,7 +343,7 @@ impl Gallery {
         if d.added > 0
             && let Some(target) = d.target
         {
-            self.rescan_after(target.number, d.last_path, None, window, cx);
+            self.rescan_after(target.id, d.last_path, None, window, cx);
         }
         cx.notify();
     }
@@ -387,7 +387,7 @@ impl Gallery {
                         Ok(model) => {
                             v.import_dialog = None;
                             v.focus.focus(window, cx);
-                            v.rescan_after(model.number, None, None, window, cx);
+                            v.rescan_after(model.id, None, None, window, cx);
                         }
                         Err(e) if e.code == "INDEX_REQUIRED" => {
                             v.request_index(None, cx, Self::submit_import)
@@ -712,7 +712,7 @@ impl Gallery {
                 div()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("#{}  {}", m.number, m.name)),
+                    .child(m.name.clone()),
             );
         }
         let disabled = self.saving || d.queue.is_empty();

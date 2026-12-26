@@ -26,7 +26,8 @@ fn import_and_append_keep_source_and_confirm_each_copy() {
     );
     scan::scan(&root, true).unwrap();
     let model = create(&root, "花盆", "https://example.org/", &files).unwrap();
-    assert_eq!(model.number, "001");
+    assert_eq!(model.dir, "花盆");
+    assert!(forge3d_core::model_uuid(&model.id).is_some());
     assert_eq!(model.files.len(), 2);
     assert_eq!(model.url, "https://example.org/");
     let add = source(&home, "more.3mf");
@@ -62,7 +63,7 @@ fn import_and_append_keep_source_and_confirm_each_copy() {
             .code,
         "INVALID_PATH"
     );
-    let model = details(&root, "001").unwrap();
+    let model = details(&root, &model.id).unwrap();
     let out = home.join("export.mp4");
     transfer::save_as(&root, &model, &asset, &out).unwrap();
     assert_eq!(fs::read(&out).unwrap(), payload);
@@ -99,7 +100,11 @@ fn reject_replaced_inputs_stale_destination_and_incomplete_import() {
         "SOURCE_CHANGED"
     );
     let add = source(&home, "latest.3mf");
-    fs::write(root.join(&model.dir).join("model.yaml"), "name: changed\n").unwrap();
+    fs::write(
+        root.join(&model.dir).join("model.yaml"),
+        format!("id: {}\nname: changed\n", model.id),
+    )
+    .unwrap();
     assert_eq!(
         append(&root, &model, Mode::Originals, &add, "latest.3mf", |_| {})
             .unwrap_err()

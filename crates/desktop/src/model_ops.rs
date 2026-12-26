@@ -270,8 +270,16 @@ impl Gallery {
             return;
         }
         let m = &self.library.models[i];
+        if m.id.is_empty() {
+            self.notice = Some(self.t("此模型只读。", "This model is read-only.").into());
+            cx.notify();
+            return;
+        }
         if let Some(dialog) = &mut self.model_dialog {
-            if dialog.model.dir != m.dir || dialog.model.revision != m.revision {
+            if dialog.model.id != m.id
+                || dialog.model.dir != m.dir
+                || dialog.model.revision != m.revision
+            {
                 dialog.error = Some(AppError::new(
                     "METADATA_CONFLICT",
                     "The selection changed. Reopen the dialog.",
@@ -294,14 +302,14 @@ impl Gallery {
         self.saving = true;
         self.notice = None;
         let root = self.root.clone();
-        let number = m.number.clone();
+        let id = m.id.clone();
         let zh = self.zh;
         let job = cx.background_spawn(async move {
-            let result = operation.execute(&root, &number, zh);
-            (number, result)
+            let result = operation.execute(&root, &id, zh);
+            (id, result)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (number, result) = job.await;
+            let (id, result) = job.await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.saving = false;
                 let done = match result {
@@ -345,12 +353,12 @@ impl Gallery {
                     done,
                     Done::Launched { opened: true } | Done::Reload { opened: true, .. }
                 ) {
-                    view.record_open(&number, cx);
+                    view.record_open(&id, cx);
                 }
                 match done {
                     Done::Launched { .. } => {}
                     Done::Reload { file, notice, .. } => {
-                        view.rescan_after(number, file, notice, window, cx)
+                        view.rescan_after(id, file, notice, window, cx)
                     }
                     Done::Updated(model) => {
                         let current = view.file.and_then(|j| view.library.models[i].files.get(j));

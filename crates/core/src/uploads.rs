@@ -1,6 +1,6 @@
 //! Stream a new file into the selected model. The library lock is held
 //! only while preparing the destination and committing the completed upload.
-use crate::actions::{ensure_writable, refresh_model};
+use crate::actions::{check_revision, ensure_writable, refresh_model};
 use crate::lock::{PendingFile, ensure_folder, exists, lock_library};
 use crate::metadata::child_dir;
 use crate::platform::fs::{Directory, valid_component};
@@ -84,10 +84,11 @@ fn changed() -> AppError {
     )
 }
 
-fn model_dir(root: &Path, library: &Directory, number: &str) -> Result<Directory> {
-    let model = details(root, number)?;
-    ensure_writable(&model)?;
-    child_dir(library, &model.dir).map_err(|_| changed())
+fn model_dir(library: &Directory, model: &Model) -> Result<Directory> {
+    ensure_writable(model)?;
+    let dir = child_dir(library, &model.dir).map_err(|_| changed())?;
+    check_revision(&dir, model)?;
+    Ok(dir)
 }
 
 fn same_dir(a: &Directory, b: &Directory) -> std::io::Result<bool> {
@@ -105,13 +106,13 @@ fn same_dir(a: &Directory, b: &Directory) -> std::io::Result<bool> {
 
 pub fn begin(
     root: &Path,
-    number: &str,
+    id: &str,
     destination: Destination,
     name: &str,
 ) -> Result<(Upload, File)> {
     destination.check_name(name)?;
     let library = lock_library(root)?;
-    let model = model_dir(root, &library, number)?;
+    let model = model_dir(&library, &details(root, id)?)?;
     let folder = destination.folder();
     let dir = ensure_folder(&model, folder)?;
     if exists(&dir, name)? {
@@ -135,7 +136,7 @@ pub fn begin(
 
 impl Upload {
     /// The caller must flush, sync and close its writer before committing.
-    pub fn finish(self, root: &Path, number: &str, size: u64) -> Result<Model> {
+    pub fn finish(self, root: &Path, id: &str, size: u64) -> Result<Model> {
         let written = self.pending.size()?;
         if size > self.destination.limit() || written > self.destination.limit() {
             return Err(self.destination.too_large());
@@ -152,24 +153,24 @@ impl Upload {
             import::validate_original(&mut self.pending.reader()?, &self.name)?;
         }
         let library = lock_library(root)?;
-        let model = model_dir(root, &library, number)?;
+        let model = model_dir(&library, &details(root, id)?)?;
         let dir = child_dir(&model, self.destination.folder()).map_err(|_| changed())?;
         if !same_dir(&self.model, &model)? || !same_dir(&self.pending.dir, &dir)? {
             return Err(changed());
         }
         self.pending.publish(&self.name)?;
-        refresh_model(root, number)
+        refresh_model(root, id)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::tests::{ORIGINAL, fixture};
+    use crate::actions::tests::{ID, ORIGINAL, fixture, model_yaml};
     use std::{fs, io::Write};
 
     fn staged(root: &Path, name: &str, data: &[u8]) -> Upload {
-        let (upload, mut file) = begin(root, "034", Destination::Assets, name).unwrap();
+        let (upload, mut file) = begin(root, ID, Destination::Assets, name).unwrap();
         file.write_all(data).unwrap();
         file.sync_all().unwrap();
         upload
@@ -180,8 +181,8 @@ mod tests {
         let (tmp, model) = fixture();
         let root = tmp.path();
         let original = fs::read(model.join(ORIGINAL)).unwrap();
-        let yaml = "# keep this comment\nname: example\n";
-        fs::write(model.join("model.yaml"), yaml).unwrap();
+        let yaml = model_yaml("# keep this comment\nname: example\n");
+        fs::write(model.join("model.yaml"), &yaml).unwrap();
         for (name, group) in [
             ("打印 + 1.MP4", "video"),
             ("sample.png", "image"),
@@ -190,8 +191,8 @@ mod tests {
             let path = format!("assets/{name}");
             let upload = staged(root, name, b"data");
             assert!(!model.join(&path).exists());
-            assert!(details(root, "034").unwrap().find(&path).is_err());
-            let updated = upload.finish(root, "034", 4).unwrap();
+            assert!(details(root, ID).unwrap().find(&path).is_err());
+            let updated = upload.finish(root, ID, 4).unwrap();
             let file = updated.find(&path).unwrap();
             assert_eq!(file.group, group);
             assert_eq!(file.size, 4);
@@ -214,22 +215,47 @@ mod tests {
         let (tmp, model) = fixture();
         let root = tmp.path();
         let bytes = fs::read(model.join(ORIGINAL)).unwrap();
-        let (upload, mut writer) = begin(root, "034", Destination::Originals, "new.3mf").unwrap();
+        let (upload, mut writer) = begin(root, ID, Destination::Originals, "new.3mf").unwrap();
         writer.write_all(&bytes).unwrap();
         writer.sync_all().unwrap();
         drop(writer);
-        let yaml = "schema_version: 9999\n";
-        fs::write(model.join("model.yaml"), yaml).unwrap();
+        let yaml = model_yaml("schema_version: 9999\n");
+        fs::write(model.join("model.yaml"), &yaml).unwrap();
+        // Unsupported metadata cannot supply a trusted UUID for the pending upload.
+        assert!(crate::scan::scan(root, false).unwrap().models[0].read_only);
         assert_eq!(
             upload
-                .finish(root, "034", bytes.len() as u64)
+                .finish(root, ID, bytes.len() as u64)
                 .unwrap_err()
                 .code,
-            "METADATA_CONFLICT"
+            "NOT_FOUND"
         );
         assert_eq!(fs::read_dir(model.join("originals")).unwrap().count(), 0);
         assert_eq!(fs::read_to_string(model.join("model.yaml")).unwrap(), yaml);
         assert_eq!(fs::read(model.join(ORIGINAL)).unwrap(), bytes);
+    }
+
+    #[test]
+    fn upload_destination_must_still_match_the_scan() {
+        let (tmp, model) = fixture();
+        let root = tmp.path();
+        let library = lock_library(root).unwrap();
+        let scanned = details(root, ID).unwrap();
+        let yaml = format!("id: {}\n", uuid::Uuid::new_v4());
+        fs::write(model.join("model.yaml"), yaml).unwrap();
+        assert!(matches!(model_dir(&library, &scanned), Err(e) if e.code == "METADATA_CONFLICT"));
+    }
+
+    #[test]
+    fn replacing_the_model_uuid_cancels_an_in_progress_upload() {
+        let (tmp, model) = fixture();
+        let root = tmp.path();
+        let upload = staged(root, "clip.mp4", b"data");
+        let yaml = format!("id: {}\n", uuid::Uuid::new_v4());
+        fs::write(model.join("model.yaml"), &yaml).unwrap();
+        assert_eq!(upload.finish(root, ID, 4).unwrap_err().code, "NOT_FOUND");
+        assert_eq!(fs::read_dir(model.join("assets")).unwrap().count(), 0);
+        assert_eq!(fs::read_to_string(model.join("model.yaml")).unwrap(), yaml);
     }
 
     #[test]
@@ -239,13 +265,10 @@ mod tests {
         let name = "clip.mp4";
         let first = staged(root, name, b"first");
         let second = staged(root, name, b"second");
-        second.finish(root, "034", 6).unwrap();
+        second.finish(root, ID, 6).unwrap();
+        assert_eq!(first.finish(root, ID, 5).unwrap_err().code, "TARGET_EXISTS");
         assert_eq!(
-            first.finish(root, "034", 5).unwrap_err().code,
-            "TARGET_EXISTS"
-        );
-        assert_eq!(
-            begin(root, "034", Destination::Assets, name)
+            begin(root, ID, Destination::Assets, name)
                 .err()
                 .unwrap()
                 .code,
@@ -269,7 +292,7 @@ mod tests {
             "app.exe",
         ] {
             assert_eq!(
-                begin(root, "034", Destination::Assets, name)
+                begin(root, ID, Destination::Assets, name)
                     .err()
                     .unwrap()
                     .code,
@@ -278,7 +301,7 @@ mod tests {
         }
         let assets = model.join("assets");
         assert!(!assets.exists());
-        let (upload, mut writer) = begin(root, "034", Destination::Assets, "movie.mov").unwrap();
+        let (upload, mut writer) = begin(root, ID, Destination::Assets, "movie.mov").unwrap();
         writer.write_all(b"partial").unwrap();
         // Cancelling a request can drop the guard before the async writer.
         drop(upload);
@@ -289,7 +312,7 @@ mod tests {
             ("b", Destination::Assets.limit() + 1, "FILE_TOO_LARGE"),
         ] {
             let upload = staged(root, "sample.mp4", data.as_bytes());
-            assert_eq!(upload.finish(root, "034", size).unwrap_err().code, code);
+            assert_eq!(upload.finish(root, ID, size).unwrap_err().code, code);
         }
         assert_eq!(fs::read_dir(assets).unwrap().count(), 0);
     }
@@ -307,7 +330,7 @@ mod tests {
         let upload = staged(root, "a.mp4", b"data");
         symlink(&source, &target).unwrap();
         assert_eq!(
-            upload.finish(root, "034", 4).unwrap_err().code,
+            upload.finish(root, ID, 4).unwrap_err().code,
             "TARGET_EXISTS"
         );
         assert!(target.is_symlink());
@@ -322,7 +345,7 @@ mod tests {
             .path();
         fs::remove_file(&temp).unwrap();
         symlink(&source, &temp).unwrap();
-        assert!(upload.finish(root, "034", 4).is_err());
+        assert!(upload.finish(root, ID, 4).is_err());
         assert!(temp.is_symlink());
         assert!(!target.exists());
         assert_eq!(fs::read(source).unwrap(), bytes);
@@ -336,18 +359,18 @@ mod tests {
         let root = tmp.path();
         let outside = tempfile::tempdir().unwrap();
         symlink(outside.path(), model.join("originals")).unwrap();
-        assert!(begin(root, "034", Destination::Originals, "new.3mf").is_err());
+        assert!(begin(root, ID, Destination::Originals, "new.3mf").is_err());
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
         let assets = model.join("assets");
         symlink(outside.path(), &assets).unwrap();
-        assert!(begin(root, "034", Destination::Assets, "a.mp4").is_err());
+        assert!(begin(root, ID, Destination::Assets, "a.mp4").is_err());
         fs::remove_file(&assets).unwrap();
 
         let upload = staged(root, "a.mp4", b"data");
         let moved = root.join("moved");
         fs::rename(&assets, &moved).unwrap();
         symlink(outside.path(), &assets).unwrap();
-        assert!(upload.finish(root, "034", 4).is_err());
+        assert!(upload.finish(root, ID, 4).is_err());
         assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
         fs::remove_file(&assets).unwrap();
@@ -358,9 +381,10 @@ mod tests {
         let old = root.join("old-model");
         fs::rename(&model, &old).unwrap();
         fs::create_dir(&model).unwrap();
+        fs::rename(old.join("model.yaml"), model.join("model.yaml")).unwrap();
         fs::rename(old.join("assets"), &assets).unwrap();
         assert_eq!(
-            upload.finish(root, "034", 4).unwrap_err().code,
+            upload.finish(root, ID, 4).unwrap_err().code,
             "METADATA_CONFLICT"
         );
         assert_eq!(fs::read_dir(assets).unwrap().count(), 0);

@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-pub fn model_name(dir: &str) -> Option<(&str, &str)> {
-    let (number, display) = dir.split_once('.')?;
-    (metadata::valid_number(number) && !display.is_empty() && !display.contains('\n'))
-        .then_some((number, display.trim()))
+// Only a direct child with a model.yaml belongs to the library. The path
+// locates its files, while the UUID identifies it across directory renames.
+pub(crate) fn model_folder(name: &str) -> bool {
+    valid_component(name) && !name.eq_ignore_ascii_case("Filaments")
 }
 
 pub fn file_group(path: &str) -> &'static str {
@@ -180,7 +180,7 @@ fn walk(
     Ok(())
 }
 
-fn read_doc(dir: &Directory, m: &mut Model) -> Mapping {
+fn read_doc(dir: &Directory, m: &mut Model) -> Option<Mapping> {
     let result = metadata::read_metadata(dir, "model.yaml", 1 << 20).and_then(|bytes| {
         m.revision = metadata::yaml_revision(bytes.as_deref());
         bytes
@@ -189,24 +189,31 @@ fn read_doc(dir: &Directory, m: &mut Model) -> Mapping {
             .transpose()
     });
     match result {
-        Ok(doc) => doc.unwrap_or_default(),
+        Ok(doc) => doc,
         Err(err) => {
             m.read_only = true;
             m.warn(
                 format!("Could not read {}/model.yaml. {err}", m.dir),
                 format!("{}/model.yaml 无法读取，{}", m.dir, err.zh_message),
             );
-            Mapping::new()
+            Some(Mapping::new())
         }
     }
 }
 
 fn merge_metadata(m: &mut Model, doc: &Mapping) {
-    if let Some(id) = doc.get("id").map(scalar).filter(|s| !s.is_empty()) {
-        m.id = id
-    }
-    if let Some(number) = doc.get("number") {
-        m.number = scalar(number)
+    if let Some(id) = doc
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(metadata::model_uuid)
+    {
+        m.id = id.to_string();
+    } else if !m.read_only {
+        m.read_only = true;
+        m.warn(
+            format!("Missing or invalid model UUID in {}/model.yaml.", m.dir),
+            format!("{}/model.yaml 中的模型 UUID 缺失或无效。", m.dir),
+        );
     }
     if let Some(name) = doc.get("name") {
         m.name = scalar(name)
@@ -304,30 +311,31 @@ fn scan_library(root: &Path, persist: bool, rebuild: bool) -> Result<Library> {
         }
     }
     let mut complete = true;
-    let (mut ids, mut numbers) = (HashMap::new(), HashMap::new());
+    let mut ids = HashMap::new();
     for name in list(&dir)? {
-        let Some((number, display)) = model_name(&name) else {
-            continue;
-        };
-        if stat(&dir, &name)?.kind != Kind::Directory {
+        if !model_folder(&name) || stat(&dir, &name)?.kind != Kind::Directory {
             continue;
         }
+        let model = match metadata::child_dir(&dir, &name) {
+            Ok(model) => model,
+            Err(err) => {
+                complete = false;
+                lib.warn(
+                    format!("Could not access {name}. {err}"),
+                    format!("{name} 无法访问，{err}"),
+                );
+                continue;
+            }
+        };
         let mut m = Model {
-            dir: name.clone(),
-            number: number.into(),
-            name: display.into(),
-            id: format!("dir:{name}"),
-            revision: metadata::yaml_revision(None),
+            name: name.trim().to_owned(),
+            dir: name,
             ..Default::default()
         };
-        let mut load = || -> io::Result<()> {
-            let model = metadata::child_dir(&dir, &name)?;
-            let doc = read_doc(&model, &mut m);
-            let files = walk(&model, "", &mut m, cache, &mut complete);
-            merge_metadata(&mut m, &doc);
-            files
+        let Some(doc) = read_doc(&model, &mut m) else {
+            continue;
         };
-        if let Err(err) = load() {
+        if let Err(err) = walk(&model, "", &mut m, cache, &mut complete) {
             complete = false;
             m.read_only = true;
             m.warn(
@@ -335,20 +343,13 @@ fn scan_library(root: &Path, persist: bool, rebuild: bool) -> Result<Library> {
                 format!("模型目录无法访问，{err}"),
             );
         }
-        *ids.entry(m.id.to_lowercase()).or_insert(0) += 1;
-        *numbers.entry(m.number.clone()).or_insert(0) += 1;
+        merge_metadata(&mut m, &doc);
+        *ids.entry(m.id.clone()).or_insert(0) += 1;
         lib.models.push(m);
     }
     let mut seen = HashSet::new();
     for m in &mut lib.models {
-        if numbers[&m.number] > 1 {
-            m.read_only = true;
-            m.warn(
-                format!("Duplicate model number {}.", m.number),
-                format!("模型编号冲突 {}", m.number),
-            );
-        }
-        if ids[&m.id.to_lowercase()] > 1 {
+        if !m.id.is_empty() && ids[&m.id] > 1 {
             m.read_only = true;
             m.warn(
                 format!("Duplicate model ID {}.", m.id),
@@ -422,6 +423,8 @@ mod tests {
         }
     }
 
+    const ID: &str = "21c84ddb-2936-43f1-9fd9-6600341f17d7";
+
     fn put(root: &Path, file: &str, content: impl AsRef<[u8]>) {
         let path = root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -465,9 +468,9 @@ mod tests {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
         let dir = if cfg!(windows) {
-            "034.暴风战斧"
+            "暴风战斧"
         } else {
-            "034.暴风战斧 "
+            "暴风战斧 "
         };
         let url = "https://makerworld.cn/zh/models/123?x=+ab&y=2#profileId-336";
         put(
@@ -496,6 +499,8 @@ mod tests {
         ] {
             put(root, ignored, &original);
         }
+        let yaml = format!("id: {ID}\n");
+        put(root, &format!("{dir}/model.yaml"), &yaml);
         let cycle = symlink(root, root.join(dir).join("link"));
         if !(cfg!(windows)
             && cycle
@@ -507,12 +512,15 @@ mod tests {
         let lib = scan(root, false).unwrap();
         assert!(!lib.indexed);
         assert_eq!(lib.models.len(), 1);
-        let m = lib.find("034").unwrap();
+        let m = lib.find(ID).unwrap();
         assert_eq!(m.dir, dir);
         assert_eq!(m.name, "暴风战斧");
         assert_eq!(m.author, "Florisator");
         assert!(m.url.is_empty());
-        assert_eq!(m.revision, "missing");
+        assert_eq!(
+            m.revision,
+            crate::metadata::yaml_revision(Some(yaml.as_bytes()))
+        );
         assert_eq!(m.files.len(), files.len());
         for (name, group) in files {
             let f = m.find(name).unwrap();
@@ -547,7 +555,10 @@ mod tests {
             assert!(image(root, m, f, kind, n).is_err());
         }
         assert!(!root.join(".forge3d").exists());
-        assert!(!root.join(dir).join("model.yaml").exists());
+        assert_eq!(
+            fs::read_to_string(root.join(dir).join("model.yaml")).unwrap(),
+            yaml
+        );
     }
 
     #[test]
@@ -583,18 +594,18 @@ mod tests {
         // Even a ZIP containing real 3MF metadata and thumbnails stays opaque.
         let bytes = project(&[1]);
         let path = "assets/参考/工程 + 50%.ZIP";
-        put(root, &format!("003.M/{path}"), &bytes);
-        put(root, "003.M/notes.txt", "outside assets");
-        put(root, "003.M/assets/ignored.html", "ignored");
+        put(root, &format!("M/{path}"), &bytes);
+        put(root, "M/notes.txt", "outside assets");
+        put(root, "M/assets/ignored.html", "ignored");
         put(
             root,
-            "003.M/model.yaml",
+            "M/model.yaml",
             format!(
-                "cover: {path}\npreferred: {path}\nfiles:\n  - path: {path}\n    forked_from: original.3mf\n"
+                "id: {ID}\ncover: {path}\npreferred: {path}\nfiles:\n  - path: {path}\n    forked_from: original.3mf\n"
             ),
         );
         let lib = scan(root, true).unwrap();
-        let m = lib.find("003").unwrap();
+        let m = lib.find(ID).unwrap();
         assert_eq!(m.files.len(), 1);
         let f = m.find(path).unwrap();
         assert_eq!(f.group, "asset");
@@ -613,7 +624,7 @@ mod tests {
             .read_to_end(&mut data)
             .unwrap();
         assert_eq!(data, bytes);
-        put(root, "003.M/assets/unlisted.txt", "not in snapshot");
+        put(root, "M/assets/unlisted.txt", "not in snapshot");
         let mut forged = f.clone();
         forged.path = "assets/unlisted.txt".into();
         assert_eq!(open_asset(root, m, &forged).unwrap_err().code, "NOT_FOUND");
@@ -628,15 +639,15 @@ mod tests {
     fn metadata_precedence_rebuild_and_warnings() {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
-        let file = "018.火箭/working/A.3mf";
-        let yaml = "018.火箭/model.yaml";
+        let file = "火箭/working/A.3mf";
+        let yaml = "火箭/model.yaml";
         put(root, "3D打印模型列表.org", [0xff, 0xfe]);
         put(root, file, project(&[2]));
         put(
             root,
             yaml,
             r#"schema_version: 1
-id: fixed
+id: 21c84ddb-2936-43f1-9fd9-6600341f17d7
 name: 阿尔忒弥斯
 url: "https://example.org/path?x=+ab&y=2#profileId-12"
 author: ""
@@ -651,8 +662,8 @@ files:
         );
         let lib = scan(root, true).unwrap();
         assert!(lib.indexed && index::indexed(root));
-        let m = lib.find("018").unwrap();
-        assert_eq!(m.id, "fixed");
+        let m = lib.find(ID).unwrap();
+        assert_eq!(m.id, ID);
         assert!(lib.warnings.is_empty());
         assert!(m.author.is_empty() && m.favorite);
         assert_eq!(m.name, "阿尔忒弥斯");
@@ -688,16 +699,16 @@ files:
             serde_json::to_value(fresh).unwrap()
         );
 
-        put(root, yaml, "url: null\n");
+        put(root, yaml, format!("id: {ID}\nurl: null\n"));
         let cleared = scan(root, false).unwrap();
-        let m = cleared.find("018").unwrap();
+        let m = cleared.find(ID).unwrap();
         assert_eq!(m.name, "火箭");
         assert!(m.url.is_empty());
         assert_eq!(m.author, "Florisator");
 
         put(root, yaml, "schema_version: 99\n");
         let invalid = scan(root, false).unwrap();
-        let m = invalid.find("018").unwrap();
+        let m = &invalid.models[0];
         assert!(m.read_only && m.warnings[0].contains("Unsupported schema_version"));
         assert_eq!(m.files.len(), 1);
         assert_eq!(m.name, "火箭");
@@ -710,7 +721,8 @@ files:
     fn external_save_and_replacement() {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
-        let file = "001.模型/working/作品.3mf";
+        put(root, "模型/model.yaml", format!("id: {ID}\n"));
+        let file = "模型/working/作品.3mf";
         put(root, file, project(&[1]));
         scan(root, false).unwrap();
         put(root, file, "partial");
@@ -720,14 +732,14 @@ files:
         assert_eq!(f.zh_warning, "正在更新");
         assert_eq!(f.pictures, 2);
         assert_eq!(f.plates, [1]);
-        put(root, "001.模型/.saving", project(&[1, 2]));
-        fs::rename(root.join("001.模型/.saving"), root.join(file)).unwrap();
+        put(root, "模型/.saving", project(&[1, 2]));
+        fs::rename(root.join("模型/.saving"), root.join(file)).unwrap();
         let current = scan(root, false).unwrap();
         let m = &current.models[0];
         assert_eq!(m.files.len(), 1);
         assert!(m.files[0].warning.is_empty());
         assert_eq!(m.files[0].plates, [1, 2]);
-        put(root, "001.模型/working/副本.3mf", project(&[1, 2]));
+        put(root, "模型/working/副本.3mf", project(&[1, 2]));
         let saved = scan(root, false).unwrap();
         assert_eq!(saved.models[0].files.len(), 2);
         assert!(
@@ -739,25 +751,75 @@ files:
     }
 
     #[test]
+    fn discovery_and_lookup_require_metadata_and_a_unique_uuid() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        put(root, "001.unmanaged/a.3mf", project(&[1]));
+        for folder in [".hidden", "Filaments", "another/nested"] {
+            put(root, &format!("{folder}/model.yaml"), format!("id: {ID}\n"));
+        }
+        for (folder, yaml) in [
+            ("missing", "name: Missing\n"),
+            ("invalid", "id: '034'\n"),
+            ("nil", "id: 00000000-0000-0000-0000-000000000000\n"),
+        ] {
+            put(root, &format!("{folder}/model.yaml"), yaml);
+        }
+        put(
+            root,
+            "Folder/model.yaml",
+            format!("id: {}\nname: Title\n", ID.to_uppercase()),
+        );
+        let lib = scan(root, true).unwrap();
+        assert_eq!(lib.models.len(), 4);
+        for m in lib.models.iter().filter(|m| m.dir != "Folder") {
+            assert!(m.id.is_empty() && m.read_only && !m.warnings.is_empty());
+        }
+        let m = lib.find(&ID.to_uppercase()).unwrap();
+        assert_eq!(m.id, ID);
+        assert_eq!(m.name, "Title");
+        assert!(m.matches_query(ID));
+        assert!(!m.matches_query("034"));
+        for key in ["", "034", "Folder", "Title"] {
+            assert_eq!(lib.find(key).unwrap_err().code, "INVALID_ARGUMENT");
+        }
+        let db = rusqlite::Connection::open(root.join(".forge3d/library.db")).unwrap();
+        let mut stmt = db.prepare("SELECT * FROM models WHERE id = ?").unwrap();
+        assert_eq!(stmt.column_names(), ["dir", "id", "name", "data"]);
+        let dir: String = stmt.query_row([ID], |r| r.get("dir")).unwrap();
+        assert_eq!(dir, "Folder");
+    }
+
+    #[test]
     fn conflicts_and_links() {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
         let outside = tempdir().unwrap();
-        for name in ["001.A", "001.B", "002.C"] {
-            put(root, &format!("{name}/model.yaml"), "id: same\n")
+        for name in ["A", "B", "C"] {
+            put(
+                root,
+                &format!("{name}/model.yaml"),
+                "id: 5f63c0cc-be93-401d-b183-066b5c7f0dcc\n",
+            )
         }
-        put(root, "003.安全/assets/cover.png", b"\x89PNG\r\n\x1a\ncover");
-        put(root, "003.安全/assets/manual.pdf", b"inside");
+        put(root, "安全/model.yaml", format!("id: {ID}\n"));
+        put(root, "安全/assets/cover.png", b"\x89PNG\r\n\x1a\ncover");
+        put(root, "安全/assets/manual.pdf", b"inside");
         let lib = scan(root, false).unwrap();
-        assert_eq!(lib.find("001").unwrap_err().code, "AMBIGUOUS");
+        assert_eq!(
+            lib.find("5f63c0cc-be93-401d-b183-066b5c7f0dcc")
+                .unwrap_err()
+                .code,
+            "AMBIGUOUS"
+        );
         assert!(lib.models[..3].iter().all(|m| m.read_only));
-        let m = lib.find("003").unwrap();
+        let m = lib.find(ID).unwrap();
         let cover = m.find("assets/cover.png").unwrap();
         let manual = m.find("assets/manual.pdf").unwrap();
         assert!(image(root, m, cover, "asset", 0).is_ok());
         assert!(open_asset(root, m, manual).is_ok());
-        let assets = root.join("003.安全/assets");
-        fs::rename(&assets, root.join("003.安全/renamed")).unwrap();
+        let assets = root.join("安全/assets");
+        fs::rename(&assets, root.join("安全/renamed")).unwrap();
         put(outside.path(), "cover.png", b"\x89PNG\r\n\x1a\nescaped");
         put(outside.path(), "manual.pdf", b"outside");
         let link = symlink(outside.path(), &assets);
@@ -779,9 +841,9 @@ files:
     fn reject_junctions_in_models_and_index() {
         let tmp = tempdir().unwrap();
         let root = tmp.path().join("library");
-        fs::create_dir_all(root.join("001.A")).unwrap();
+        put(&root, "A/model.yaml", format!("id: {ID}\n"));
         put(tmp.path(), "outside/source.3mf", project(&[1]));
-        for link in [r"library\001.A\working", r"library\.forge3d"] {
+        for link in [r"library\A\working", r"library\.forge3d"] {
             let output = std::process::Command::new("cmd.exe")
                 .current_dir(tmp.path())
                 .args(["/d", "/c", "mklink", "/J", link, "outside"])
@@ -792,7 +854,7 @@ files:
         }
         let lib = scan(&root, false).unwrap();
         assert!(lib.models[0].files.is_empty());
-        assert!(crate::metadata::open_relative(&root, "001.A/working/source.3mf").is_err());
+        assert!(crate::metadata::open_relative(&root, "A/working/source.3mf").is_err());
         assert!(!index::indexed(&root));
         assert_eq!(scan(&root, true).unwrap_err().code, "INVALID_PATH");
         assert!(!tmp.path().join("outside/library.db").exists());

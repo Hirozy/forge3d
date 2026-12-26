@@ -15,13 +15,13 @@ use std::path::{Path, PathBuf};
 
 fn launch_result(
     root: &Path,
-    number: &str,
+    id: &str,
     path: &str,
     action: &str,
     slicer: Slicer,
 ) -> forge3d_core::Result<serde_json::Value> {
-    actions::launch(root, number, path, action, slicer)?;
-    Ok(serde_json::json!({"ok": true, "action": action, "number": number, "path": path}))
+    actions::launch(root, id, path, action, slicer)?;
+    Ok(serde_json::json!({"ok": true, "action": action, "id": id, "path": path}))
 }
 
 type ToolResult = Result<CallToolResult, ErrorData>;
@@ -37,8 +37,9 @@ struct ScanArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ModelArgs {
-    /// Model number, including leading zeros, for example 034.
-    number: String,
+    /// Model UUID from search_models.
+    #[schemars(extend("format" = "uuid"))]
+    id: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -102,7 +103,9 @@ fn sample_photos(
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct UpdateArgs {
-    number: String,
+    /// Model UUID from search_models.
+    #[schemars(extend("format" = "uuid"))]
+    id: String,
     revision: String,
     name: Option<String>,
     url: Option<String>,
@@ -119,7 +122,9 @@ struct UpdateArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PreferArgs {
-    number: String,
+    /// Model UUID from search_models.
+    #[schemars(extend("format" = "uuid"))]
+    id: String,
     revision: String,
     /// Relative working file path. Pass an empty string to clear the preference.
     path: String,
@@ -128,8 +133,9 @@ struct PreferArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct FileNotesArgs {
-    /// Model number including leading zeros.
-    number: String,
+    /// Model UUID from search_models.
+    #[schemars(extend("format" = "uuid"))]
+    id: String,
     /// Relative path of a working file from get_model.
     path: String,
     /// Current model revision from get_model.
@@ -141,7 +147,9 @@ struct FileNotesArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ForkArgs {
-    number: String,
+    /// Model UUID from search_models.
+    #[schemars(extend("format" = "uuid"))]
+    id: String,
     source: String,
     target: String,
     #[serde(default = "no_action")]
@@ -158,7 +166,9 @@ fn no_action() -> String {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OpenArgs {
-    number: String,
+    /// Model UUID from search_models.
+    #[schemars(extend("format" = "uuid"))]
+    id: String,
     #[serde(default)]
     path: String,
     /// Select bambu for Bambu Studio (default) or orca for OrcaSlicer.
@@ -169,7 +179,9 @@ struct OpenArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RevealArgs {
-    number: String,
+    /// Model UUID from search_models.
+    #[schemars(extend("format" = "uuid"))]
+    id: String,
     #[serde(default)]
     path: String,
 }
@@ -256,7 +268,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Search by name, number, author, category, tag or relative file path. Combine category and favorite filters."
+        description = "Search by model UUID, name, author, category, tag or relative file path. Combine category and favorite filters."
     )]
     async fn search_models(&self, Parameters(q): Parameters<SearchInput>) -> ToolResult {
         self.call(move |root| search(root, q)).await
@@ -266,7 +278,7 @@ impl Tools {
         description = "Get model details, relative file paths, sources, optional working file notes (files[].notes), preferred file, and revision."
     )]
     async fn get_model(&self, Parameters(args): Parameters<ModelArgs>) -> ToolResult {
-        self.call(move |root| details(root, &args.number)).await
+        self.call(move |root| details(root, &args.id)).await
     }
 
     #[tool(
@@ -276,7 +288,7 @@ impl Tools {
         self.call(move |root| {
             actions::update(
                 root,
-                &a.number,
+                &a.id,
                 Patch {
                     revision: a.revision,
                     name: a.name,
@@ -298,10 +310,8 @@ impl Tools {
         description = "Replace a working file's change notes using the revision from get_model. Pass an empty string to clear them. Returns the updated model."
     )]
     async fn set_file_notes(&self, Parameters(a): Parameters<FileNotesArgs>) -> ToolResult {
-        self.call(move |root| {
-            actions::set_file_notes(root, &a.number, &a.path, &a.revision, &a.notes)
-        })
-        .await
+        self.call(move |root| actions::set_file_notes(root, &a.id, &a.path, &a.revision, &a.notes))
+            .await
     }
 
     #[tool(
@@ -311,7 +321,7 @@ impl Tools {
         self.call(move |root| {
             actions::update(
                 root,
-                &a.number,
+                &a.id,
                 Patch {
                     revision: a.revision,
                     preferred: Some(a.path),
@@ -329,7 +339,7 @@ impl Tools {
         self.call(move |root| {
             actions::fork(
                 root,
-                &a.number,
+                &a.id,
                 ForkRequest {
                     source: a.source,
                     target: a.target,
@@ -345,13 +355,13 @@ impl Tools {
         description = "Open a working file in Bambu Studio or OrcaSlicer. Omit path to open the preferred file only."
     )]
     async fn open_file(&self, Parameters(a): Parameters<OpenArgs>) -> ToolResult {
-        self.call(move |root| launch_result(root, &a.number, &a.path, "open", a.slicer))
+        self.call(move |root| launch_result(root, &a.id, &a.path, "open", a.slicer))
             .await
     }
 
     #[tool(description = "Show a file in the file manager. Omit path to open the model folder.")]
     async fn reveal_file(&self, Parameters(a): Parameters<RevealArgs>) -> ToolResult {
-        self.call(move |root| launch_result(root, &a.number, &a.path, "reveal", Slicer::default()))
+        self.call(move |root| launch_result(root, &a.id, &a.path, "reveal", Slicer::default()))
             .await
     }
 }
@@ -368,7 +378,7 @@ impl ServerHandler for Tools {
             },
             capabilities: ServerCapabilities::builder().enable_tools().build(),
             instructions: Some(
-                "Use get_model for relative file paths. Before editing a 3MF locally, use fork_file \
+                "Pass the model UUID from search_models as id. Use get_model for relative file paths. Before editing a 3MF locally, use fork_file \
                  and edit only the new working copy. After saving, call get_model again for the \
                  current revision and files[].notes. Use set_file_notes to record verified changes \
                  to that copy. Reserve update_model for model-wide notes. For filament inventory, \
@@ -410,19 +420,26 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
+    const MODEL_ID: &str = "c33c3dbe-cb63-45b7-8e0b-0dc694a662b2";
+
+    #[test]
+    fn rejects_old_model_numbers() {
+        assert!(serde_json::from_value::<ModelArgs>(json!({"number":"034"})).is_err());
+    }
+
     #[test]
     fn slicer_defaults_to_bambu_and_is_only_for_open_or_fork() {
-        let default: OpenArgs = serde_json::from_value(json!({"number":"034"})).unwrap();
+        let default: OpenArgs = serde_json::from_value(json!({"id":MODEL_ID})).unwrap();
         assert_eq!(default.slicer, Slicer::Bambu);
-        let args = json!({"number":"034","slicer":"orca"});
+        let args = json!({"id":MODEL_ID,"slicer":"orca"});
         let open: OpenArgs = serde_json::from_value(args.clone()).unwrap();
         assert_eq!(open.slicer, Slicer::Orca);
         assert!(serde_json::from_value::<RevealArgs>(args).is_err());
         assert!(
-            serde_json::from_value::<OpenArgs>(json!({"number":"034","slicer":"other"})).is_err()
+            serde_json::from_value::<OpenArgs>(json!({"id":MODEL_ID,"slicer":"other"})).is_err()
         );
         let fork: ForkArgs = serde_json::from_value(json!({
-            "number":"034", "source":"sample.3mf", "target":"working/copy.3mf",
+            "id":MODEL_ID, "source":"sample.3mf", "target":"working/copy.3mf",
             "after":"open", "slicer":"orca"
         }))
         .unwrap();
@@ -628,8 +645,13 @@ mod tests {
         use std::io::Write;
         use zip::{ZipWriter, write::SimpleFileOptions};
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("034.暴风");
+        let dir = tmp.path().join("暴风");
         fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("model.yaml"),
+            format!("id: {MODEL_ID}\nname: 暴风\n"),
+        )
+        .unwrap();
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file("3D/3dmodel.model", SimpleFileOptions::default())
             .unwrap();
@@ -680,12 +702,33 @@ mod tests {
         assert_eq!(schema["additionalProperties"], false);
         let required = schema["required"].as_array().unwrap();
         assert_eq!(required.len(), 4);
-        for key in ["number", "path", "revision", "notes"] {
+        for key in ["id", "path", "revision", "notes"] {
             assert!(required.contains(&json!(key)));
             assert_eq!(schema["properties"][key]["type"], "string");
         }
         for tool in list {
             let name = tool["name"].as_str().unwrap();
+            if matches!(
+                name,
+                "get_model"
+                    | "update_model"
+                    | "set_preferred_file"
+                    | "set_file_notes"
+                    | "fork_file"
+                    | "open_file"
+                    | "reveal_file"
+            ) {
+                let schema = &tool["inputSchema"];
+                assert!(
+                    schema["required"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("id")),
+                    "{name}"
+                );
+                assert_eq!(schema["properties"]["id"]["format"], "uuid", "{name}");
+                assert!(schema["properties"].get("number").is_none());
+            }
             assert_eq!(
                 tool["inputSchema"]["properties"]["slicer"].is_object(),
                 matches!(name, "open_file" | "fork_file"),
@@ -701,19 +744,27 @@ mod tests {
         assert!(!root.join(".forge3d").exists());
         check_filament_tools(&mut client, &root, list).await;
         assert!(!root.join(".forge3d").exists());
-        let library = call(&mut client, "search_models", json!({"query":"034"}), false).await;
+        let library = call(
+            &mut client,
+            "search_models",
+            json!({"query":MODEL_ID}),
+            false,
+        )
+        .await;
+        assert_eq!(library["models"][0]["id"], MODEL_ID);
+        assert!(library["models"][0].get("number").is_none());
         let library_root = Path::new(library["root"].as_str().unwrap());
         assert_eq!(library_root, root);
-        let args = json!({"number":"034","source":"A+B.3mf","target":"working/副本.3mf"});
+        let args = json!({"id":MODEL_ID,"source":"A+B.3mf","target":"working/副本.3mf"});
         let created = call(&mut client, "fork_file", args.clone(), false).await;
         assert_eq!(created["created"], true);
         assert_eq!(created["after_status"], "none");
         let conflict = call(&mut client, "fork_file", args, true).await;
         assert_eq!(conflict["code"], "TARGET_EXISTS");
         assert_eq!(conflict["suggestion"], "working/副本 (2).3mf");
-        let m = call(&mut client, "get_model", json!({"number":"034"}), false).await;
+        let m = call(&mut client, "get_model", json!({"id":MODEL_ID}), false).await;
         let update = json!({
-            "number":"034", "revision":m["revision"], "tags":["hello"],
+            "id":MODEL_ID, "revision":m["revision"], "tags":["hello"],
             "favorite":true, "notes":"Model notes"
         });
         call(&mut client, "update_model", update.clone(), false).await;
@@ -728,19 +779,19 @@ mod tests {
             false,
         )
         .await;
-        assert_eq!(by_path["models"][0]["number"], "034");
+        assert_eq!(by_path["models"][0]["id"], MODEL_ID);
         let copy = dir.join(path);
         let mut zip = zip::ZipWriter::new_append(Cursor::new(fs::read(&copy).unwrap())).unwrap();
         zip.set_comment("Edited locally");
         let edited = zip.finish().unwrap().into_inner();
         assert_ne!(edited, source);
         fs::write(&copy, &edited).unwrap();
-        let updated = call(&mut client, "get_model", json!({"number":"034"}), false).await;
+        let updated = call(&mut client, "get_model", json!({"id":MODEL_ID}), false).await;
         let notes = "添加归档注释\nEdited locally";
         let mut args =
-            json!({"number":"034","revision":updated["revision"],"path":path,"notes":notes});
+            json!({"id":MODEL_ID,"revision":updated["revision"],"path":path,"notes":notes});
         let saved = call(&mut client, "set_file_notes", args.clone(), false).await;
-        let read = call(&mut client, "get_model", json!({"number":"034"}), false).await;
+        let read = call(&mut client, "get_model", json!({"id":MODEL_ID}), false).await;
         assert_eq!(read["revision"], saved["revision"]);
         assert_eq!(read["notes"], "Model notes");
         let file = read["files"]
@@ -774,7 +825,7 @@ mod tests {
         call(
             &mut client,
             "set_preferred_file",
-            json!({"number":"034","revision":cleared["revision"],"path":path}),
+            json!({"id":MODEL_ID,"revision":cleared["revision"],"path":path}),
             false,
         )
         .await;
@@ -788,7 +839,10 @@ mod tests {
         )
         .await;
         assert_eq!(l["models"][0]["preferred"], "working/副本.3mf");
-        assert_eq!(details(&root, "034").unwrap().preferred, "working/副本.3mf");
+        assert_eq!(
+            details(&root, MODEL_ID).unwrap().preferred,
+            "working/副本.3mf"
+        );
         drop(client);
         tokio::time::timeout(Duration::from_secs(5), running)
             .await

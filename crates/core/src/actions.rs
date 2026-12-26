@@ -1,7 +1,7 @@
 use crate::index::indexed;
 use crate::lock::{copy_checked, exists, lock_library, publish, valid_relative, work_dir};
 use crate::metadata::{
-    child_dir, child_file, open_dir, open_relative, parse_model_metadata, read_metadata,
+    child_dir, child_file, model_uuid, open_below, open_dir, parse_model_metadata, read_metadata,
     yaml_revision,
 };
 use crate::platform::fs::{Directory, file_info};
@@ -11,7 +11,6 @@ use serde_yaml::{Mapping, Value};
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use uuid::Uuid;
 
 mod trash;
 pub use trash::{TrashRequest, trash};
@@ -33,26 +32,29 @@ pub(crate) fn check_url(value: &str) -> Result<()> {
 }
 
 fn model_dir(root: &Path, m: &Model) -> Result<Directory> {
-    open_dir(root, &m.dir).map_err(|_| {
+    let dir = open_dir(root, &m.dir).map_err(|_| {
         AppError::new(
             "INVALID_PATH",
             format!("Invalid model folder {}.", m.dir),
             format!("模型目录无效 {}", m.dir),
         )
-    })
+    })?;
+    // The scan may have read this UUID before another model took its place.
+    check_revision(&dir, m)?;
+    Ok(dir)
 }
 
-pub(crate) fn refresh_model(root: &Path, number: &str) -> Result<Model> {
+pub(crate) fn refresh_model(root: &Path, id: &str) -> Result<Model> {
     match scan(root, indexed(root)) {
         Ok(lib) => {
-            let mut m = lib.find(number)?.clone();
+            let mut m = lib.find(id)?.clone();
             m.warnings.extend(lib.warnings);
             m.zh_warnings.extend(lib.zh_warnings);
             Ok(m)
         }
         Err(err) => {
             // A database failure must not make an already committed change look retryable.
-            let mut m = details(root, number).map_err(|e| {
+            let mut m = details(root, id).map_err(|e| {
                 AppError::new(
                     "REFRESH_FAILED",
                     format!("Changes saved. Reload failed. Refresh to retry. {e}"),
@@ -139,12 +141,8 @@ fn target_conflict(dir: &Directory, target: &str) -> AppError {
     e
 }
 
-fn commit_fork(root: &Path, number: &str, r: ForkRequest) -> Result<ForkResult> {
-    let _lock = lock_library(root)?;
-    let m = details(root, number)?;
-    let model = model_dir(root, &m)?;
-    ensure_writable(&m)?;
-    let mut source = action_file(&model, &m, &r.source)?;
+fn publish_fork(root: &Path, dir: &Directory, m: &Model, r: &ForkRequest) -> Result<()> {
+    let mut source = action_file(dir, m, &r.source)?;
     if !source.entry.project() {
         return Err(AppError::new(
             "INVALID_PATH",
@@ -156,12 +154,14 @@ fn commit_fork(root: &Path, number: &str, r: ForkRequest) -> Result<ForkResult> 
         .target
         .rsplit_once('/')
         .expect("validated working file path");
-    let dest = work_dir(&model, sub)?;
+    let dest = work_dir(dir, sub)?;
     if exists(&dest, name)? {
         return Err(target_conflict(&dest, &r.target));
     }
     copy_checked(&mut source.file, &dest, name, || {
-        open_relative(root, &format!("{}/{}", m.dir, r.source))
+        // Resolve both the model and source again before publishing a large copy.
+        let current = model_dir(root, m).map_err(io::Error::other)?;
+        open_below(current, &r.source)
     })
     .map_err(|err| {
         if err.code == "TARGET_EXISTS" {
@@ -169,7 +169,15 @@ fn commit_fork(root: &Path, number: &str, r: ForkRequest) -> Result<ForkResult> 
         } else {
             err
         }
-    })?;
+    })
+}
+
+fn commit_fork(root: &Path, id: &str, r: ForkRequest) -> Result<ForkResult> {
+    let _lock = lock_library(root)?;
+    let m = details(root, id)?;
+    let model = model_dir(root, &m)?;
+    ensure_writable(&m)?;
+    publish_fork(root, &model, &m, &r)?;
 
     // From here on, the file exists. Always return its path, even when the
     // index, origin record or external app fails. Never repeat the copy.
@@ -199,13 +207,13 @@ fn commit_fork(root: &Path, number: &str, r: ForkRequest) -> Result<ForkResult> 
     Ok(result)
 }
 
-pub fn fork(root: &Path, number: &str, r: ForkRequest) -> Result<ForkResult> {
-    fork_with(root, number, r, crate::platform::launch)
+pub fn fork(root: &Path, id: &str, r: ForkRequest) -> Result<ForkResult> {
+    fork_with(root, id, r, crate::platform::launch)
 }
 
 fn fork_with(
     root: &Path,
-    number: &str,
+    id: &str,
     mut r: ForkRequest,
     open: impl FnOnce(&Path, Launch) -> Result<()>,
 ) -> Result<ForkResult> {
@@ -233,16 +241,9 @@ fn fork_with(
         ));
     }
     let slicer = r.slicer;
-    let mut result = commit_fork(root, number, r)?;
+    let mut result = commit_fork(root, id, r)?;
     if result.after_status != "none"
-        && let Err(e) = launch_with(
-            root,
-            number,
-            &result.path,
-            &result.after_status,
-            slicer,
-            open,
-        )
+        && let Err(e) = launch_with(root, id, &result.path, &result.after_status, slicer, open)
     {
         result.after_status = "failed".into();
         result.warn(
@@ -253,8 +254,8 @@ fn fork_with(
     Ok(result)
 }
 
-pub fn launch(root: &Path, number: &str, path: &str, action: &str, slicer: Slicer) -> Result<()> {
-    launch_with(root, number, path, action, slicer, crate::platform::launch)
+pub fn launch(root: &Path, id: &str, path: &str, action: &str, slicer: Slicer) -> Result<()> {
+    launch_with(root, id, path, action, slicer, crate::platform::launch)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -266,7 +267,7 @@ pub(crate) enum Launch {
 
 fn launch_with(
     root: &Path,
-    number: &str,
+    id: &str,
     path: &str,
     action: &str,
     slicer: Slicer,
@@ -279,7 +280,7 @@ fn launch_with(
             "请选择 open 或 reveal",
         ));
     }
-    let m = details(root, number)?;
+    let m = details(root, id)?;
     let dir = model_dir(root, &m)?;
     let preferred = action == "open" && path.is_empty();
     let path = if preferred {
@@ -322,7 +323,7 @@ fn launch_with(
 }
 
 pub(crate) fn ensure_writable(m: &Model) -> Result<()> {
-    if m.read_only {
+    if m.read_only || model_uuid(&m.id).is_none() {
         return Err(AppError::new(
             "METADATA_CONFLICT",
             format!(
@@ -343,7 +344,7 @@ fn revision_conflict(m: &Model) -> AppError {
     )
 }
 
-fn check_revision(dir: &Directory, m: &Model) -> Result<Option<Vec<u8>>> {
+pub(crate) fn check_revision(dir: &Directory, m: &Model) -> Result<Option<Vec<u8>>> {
     let bytes = read_metadata(dir, "model.yaml", 1 << 20)?;
     if yaml_revision(bytes.as_deref()) != m.revision {
         return Err(revision_conflict(m));
@@ -485,18 +486,18 @@ impl Document {
         self.fields
             .entry("schema_version".into())
             .or_insert(1.into());
-        if self
+        ensure_writable(m)?;
+        if self.original.is_none() {
+            self.fields.insert("id".into(), m.id.clone().into());
+        } else if self
             .fields
             .get("id")
             .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
+            .and_then(model_uuid)
+            != model_uuid(&m.id)
         {
-            self.fields
-                .insert("id".into(), Uuid::new_v4().to_string().into());
+            return Err(revision_conflict(m));
         }
-        self.fields
-            .entry("number".into())
-            .or_insert_with(|| m.number.clone().into());
         let content = self.render()?;
         if content.len() > 1 << 20 {
             return Err(AppError::new(
@@ -538,13 +539,13 @@ fn record_fork(dir: &Directory, m: &Model, result: &ForkResult) -> Result<()> {
 
 pub fn set_file_notes(
     root: &Path,
-    number: &str,
+    id: &str,
     path: &str,
     revision: &str,
     notes: &str,
 ) -> Result<Model> {
     let _lock = lock_library(root)?;
-    let m = details(root, number)?;
+    let m = details(root, id)?;
     if revision != m.revision {
         return Err(revision_conflict(&m));
     }
@@ -563,12 +564,12 @@ pub fn set_file_notes(
     }
     doc.file_mut(path)?.insert("notes".into(), notes.into());
     doc.save(&dir, &m)?;
-    refresh_model(root, number)
+    refresh_model(root, id)
 }
 
-pub fn update(root: &Path, number: &str, p: Patch) -> Result<Model> {
+pub fn update(root: &Path, id: &str, p: Patch) -> Result<Model> {
     let _lock = lock_library(root)?;
-    let m = details(root, number)?;
+    let m = details(root, id)?;
     if p.revision != m.revision {
         return Err(revision_conflict(&m));
     }
@@ -609,7 +610,7 @@ pub fn update(root: &Path, number: &str, p: Patch) -> Result<Model> {
         return Ok(m);
     }
     doc.save(&dir, &m)?;
-    refresh_model(root, number)
+    refresh_model(root, id)
 }
 
 #[cfg(test)]
@@ -623,15 +624,21 @@ pub(crate) mod tests {
     use tempfile::{TempDir, tempdir};
     use zip::{ZipWriter, write::SimpleFileOptions};
 
+    pub const ID: &str = "772fad1a-9398-4a2d-8ad7-46eb6d394274";
+    pub fn model_yaml(fields: &str) -> String {
+        format!("id: {ID}\n{fields}")
+    }
+
     pub const ORIGINAL: &str = "Stormbreaker + V2.3MF";
     pub fn fixture() -> (TempDir, PathBuf) {
         let tmp = tempdir().unwrap();
         let dir = tmp.path().join(if cfg!(windows) {
-            "034.暴风战斧"
+            "暴风战斧"
         } else {
-            "034.暴风战斧 "
+            "暴风战斧 "
         });
         fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("model.yaml"), model_yaml("")).unwrap();
         let mut zip = ZipWriter::new(File::create(dir.join(ORIGINAL)).unwrap());
         zip.start_file("3D/3dmodel.model", SimpleFileOptions::default())
             .unwrap();
@@ -648,6 +655,74 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn fork_follows_the_uuid_after_a_directory_rename() {
+        let (tmp, dir) = fixture();
+        let root = tmp.path();
+        let renamed = root.join("2025.模型 v2");
+        fs::rename(&dir, &renamed).unwrap();
+        let yaml = renamed.join("model.yaml");
+        let id = ID.to_uppercase();
+        fs::write(&yaml, format!("id: {id}\n")).unwrap();
+        let target = "working/copy.3mf";
+        for key in ["034", "2025.模型 v2"] {
+            assert_eq!(
+                fork(root, key, request(target)).unwrap_err().code,
+                "INVALID_ARGUMENT"
+            );
+        }
+        fork(root, ID, request(target)).unwrap();
+        let saved = parse_model_metadata(&fs::read(yaml).unwrap()).unwrap();
+        assert_eq!(saved["id"], id);
+        assert!(!saved.contains_key("number"));
+        assert_eq!(
+            fs::read(renamed.join(target)).unwrap(),
+            fs::read(renamed.join(ORIGINAL)).unwrap()
+        );
+    }
+
+    #[test]
+    fn stale_model_is_rejected_on_open_and_before_publishing_a_fork() {
+        let (tmp, dir) = fixture();
+        let root = tmp.path();
+        let scanned = details(root, ID).unwrap();
+        let opened = model_dir(root, &scanned).unwrap();
+        let yaml = format!("id: {}\n", uuid::Uuid::new_v4());
+        fs::write(dir.join("model.yaml"), &yaml).unwrap();
+
+        assert!(matches!(model_dir(root, &scanned), Err(e) if e.code == "METADATA_CONFLICT"));
+        // Even a matching source file and an already checked handle are insufficient.
+        let req = request("working/copy.3mf");
+        assert_eq!(
+            publish_fork(root, &opened, &scanned, &req)
+                .unwrap_err()
+                .code,
+            "SOURCE_CHANGED"
+        );
+        assert_eq!(fs::read_dir(dir.join("working")).unwrap().count(), 0);
+        assert_eq!(fs::read_to_string(dir.join("model.yaml")).unwrap(), yaml);
+    }
+
+    #[test]
+    fn a_missing_or_invalid_uuid_cannot_be_replaced_by_editing() {
+        let (tmp, dir) = fixture();
+        let yaml = dir.join("model.yaml");
+        for contents in [
+            "name: Old\n",
+            "id: broken\n",
+            "id: 00000000-0000-0000-0000-000000000000\n",
+        ] {
+            fs::write(&yaml, contents).unwrap();
+            let patch = Patch {
+                revision: yaml_revision(Some(contents.as_bytes())),
+                favorite: Some(true),
+                ..Default::default()
+            };
+            assert_eq!(update(tmp.path(), ID, patch).unwrap_err().code, "NOT_FOUND");
+            assert_eq!(fs::read_to_string(&yaml).unwrap(), contents);
+        }
+    }
+
     fn deny_open(_: &Path, _: Launch) -> Result<()> {
         panic!("unexpected GUI invocation")
     }
@@ -659,7 +734,7 @@ pub(crate) mod tests {
         for slicer in [Slicer::Bambu, Slicer::Orca] {
             for (path, code) in [(ORIGINAL, "INVALID_PATH"), ("", "NO_PREFERRED_FILE")] {
                 assert_eq!(
-                    launch_with(root, "034", path, "open", slicer, deny_open)
+                    launch_with(root, ID, path, "open", slicer, deny_open)
                         .unwrap_err()
                         .code,
                     code
@@ -675,41 +750,41 @@ pub(crate) mod tests {
             calls.push((action, path.to_path_buf()));
             Ok(())
         };
-        let res = fork_with(root, "034", req.clone(), &mut capture).unwrap();
+        let res = fork_with(root, ID, req.clone(), &mut capture).unwrap();
         assert!(res.created && res.warnings.is_empty(), "{res:?}");
         assert_eq!(res.forked_from, ORIGINAL);
         assert_eq!(res.path, req.target);
         assert_eq!(res.after_status, "reveal");
         assert_eq!(fs::read(&target).unwrap(), before);
-        let m = details(root, "034").unwrap();
+        let m = details(root, ID).unwrap();
         assert_eq!(m.find(&req.target).unwrap().forked_from, ORIGINAL);
         assert!(m.preferred.is_empty() && !indexed(root));
         assert_ne!(m.revision, "missing");
-        assert!(Uuid::parse_str(&m.id).is_ok());
+        assert_eq!(m.id, ID);
         let mut patch = Patch {
             revision: m.revision,
             preferred: Some(ORIGINAL.to_owned()),
             ..Default::default()
         };
         assert_eq!(
-            update(root, "034", patch.clone()).unwrap_err().code,
+            update(root, ID, patch.clone()).unwrap_err().code,
             "INVALID_PATH"
         );
         patch.preferred = Some(req.target.clone());
-        update(root, "034", patch.clone()).unwrap();
-        launch_with(root, "034", "", "open", Slicer::Bambu, &mut capture).unwrap();
-        launch_with(root, "034", "", "open", Slicer::Orca, &mut capture).unwrap();
+        update(root, ID, patch.clone()).unwrap();
+        launch_with(root, ID, "", "open", Slicer::Bambu, &mut capture).unwrap();
+        launch_with(root, ID, "", "open", Slicer::Orca, &mut capture).unwrap();
         assert_eq!(
-            update(root, "034", patch).unwrap_err().code,
+            update(root, ID, patch).unwrap_err().code,
             "METADATA_CONFLICT"
         );
         let second = ForkRequest {
             source: req.target.clone(),
             ..request("X2D/配色试验.3mf")
         };
-        let res = fork_with(root, "034", second.clone(), deny_open).unwrap();
+        let res = fork_with(root, ID, second.clone(), deny_open).unwrap();
         assert!(res.warnings.is_empty(), "{res:?}");
-        let m = details(root, "034").unwrap();
+        let m = details(root, ID).unwrap();
         assert_eq!(m.preferred, req.target);
         assert_eq!(m.find(&second.target).unwrap().forked_from, req.target);
         fs::write(&target, "edited").unwrap();
@@ -717,12 +792,12 @@ pub(crate) mod tests {
         assert_eq!(fs::read(dir.join(&second.target)).unwrap(), before);
         fs::rename(&target, dir.join("working/另存.3mf")).unwrap();
         assert_eq!(
-            launch_with(root, "034", "", "open", Slicer::Orca, deny_open)
+            launch_with(root, ID, "", "open", Slicer::Orca, deny_open)
                 .unwrap_err()
                 .code,
             "NO_PREFERRED_FILE"
         );
-        launch_with(root, "034", "", "reveal", Slicer::Bambu, &mut capture).unwrap();
+        launch_with(root, ID, "", "reveal", Slicer::Bambu, &mut capture).unwrap();
         assert_eq!(
             calls,
             vec![
@@ -739,11 +814,11 @@ pub(crate) mod tests {
         let (tmp, _dir) = fixture();
         let root = tmp.path();
         let path = "working/副本.3mf";
-        fork(root, "034", request(path)).unwrap();
-        let revision = details(root, "034").unwrap().revision;
+        fork(root, ID, request(path)).unwrap();
+        let revision = details(root, ID).unwrap().revision;
         let model = update(
             root,
-            "034",
+            ID,
             Patch {
                 revision,
                 name: Some("别名".into()),
@@ -759,7 +834,7 @@ pub(crate) mod tests {
         assert_eq!(model.tags, ["PLA"]);
         let cleared = update(
             root,
-            "034",
+            ID,
             Patch {
                 revision: model.revision,
                 preferred: Some(String::new()),
@@ -781,22 +856,15 @@ pub(crate) mod tests {
         let path = "assets/装配图.step";
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(dir.join(path), b"design").unwrap();
-        launch_with(
-            root,
-            "034",
-            path,
-            "reveal",
-            Slicer::Bambu,
-            |target, action| {
-                assert_eq!(action, Launch::RevealFile);
-                assert_eq!(target, dir.join(path));
-                Ok(())
-            },
-        )
+        launch_with(root, ID, path, "reveal", Slicer::Bambu, |target, action| {
+            assert_eq!(action, Launch::RevealFile);
+            assert_eq!(target, dir.join(path));
+            Ok(())
+        })
         .unwrap();
         for slicer in [Slicer::Bambu, Slicer::Orca] {
             assert_eq!(
-                launch_with(root, "034", path, "open", slicer, deny_open)
+                launch_with(root, ID, path, "open", slicer, deny_open)
                     .unwrap_err()
                     .code,
                 "INVALID_PATH"
@@ -811,11 +879,11 @@ pub(crate) mod tests {
             request("assets/copied.3mf"),
         ] {
             assert_eq!(
-                fork_with(root, "034", req, deny_open).unwrap_err().code,
+                fork_with(root, ID, req, deny_open).unwrap_err().code,
                 "INVALID_PATH"
             );
         }
-        let revision = details(root, "034").unwrap().revision;
+        let revision = details(root, ID).unwrap().revision;
         for (cover, preferred) in [(Some(path.into()), None), (None, Some(path.into()))] {
             let patch = Patch {
                 revision: revision.clone(),
@@ -823,10 +891,13 @@ pub(crate) mod tests {
                 preferred,
                 ..Default::default()
             };
-            assert_eq!(update(root, "034", patch).unwrap_err().code, "INVALID_PATH");
+            assert_eq!(update(root, ID, patch).unwrap_err().code, "INVALID_PATH");
         }
         assert_eq!(fs::read(dir.join(path)).unwrap(), b"design");
-        assert!(!dir.join("model.yaml").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("model.yaml")).unwrap(),
+            model_yaml("")
+        );
         assert!(!dir.join("working").exists());
     }
 
@@ -839,7 +910,7 @@ pub(crate) mod tests {
         r.slicer = Slicer::Orca;
         let target = dir.join(&r.target);
         let mut opened = None;
-        let result = fork_with(tmp.path(), "034", r, |path, action| {
+        let result = fork_with(tmp.path(), ID, r, |path, action| {
             opened = Some((action, path.to_path_buf()));
             fs::write(path, "edited in OrcaSlicer")?;
             Ok(())
@@ -856,7 +927,7 @@ pub(crate) mod tests {
         let (tmp, dir) = fixture();
         let mut r = request("working/副本.3mf");
         r.after = "open".into();
-        let res = fork_with(tmp.path(), "034", r.clone(), |_, action| {
+        let res = fork_with(tmp.path(), ID, r.clone(), |_, action| {
             assert_eq!(action, Launch::Open(Slicer::Bambu));
             Err(AppError::new(
                 "LAUNCH_FAILED",
@@ -870,7 +941,7 @@ pub(crate) mod tests {
         assert_eq!(res.warnings.len(), 1);
         assert!(res.localized(true).warnings[0].contains("无法启动"));
         let written = fs::read(dir.join(&r.target)).unwrap();
-        let conflict = fork_with(tmp.path(), "034", r.clone(), deny_open).unwrap_err();
+        let conflict = fork_with(tmp.path(), ID, r.clone(), deny_open).unwrap_err();
         assert_eq!(conflict.code, "TARGET_EXISTS");
         assert_eq!(conflict.suggestion, "working/副本 (2).3mf");
         assert_eq!(fs::read(dir.join(&r.target)).unwrap(), written);
@@ -890,19 +961,22 @@ pub(crate) mod tests {
             ORIGINAL,
         ] {
             assert_eq!(
-                fork(tmp.path(), "034", request(bad)).unwrap_err().code,
+                fork(tmp.path(), ID, request(bad)).unwrap_err().code,
                 "INVALID_PATH",
                 "{bad}"
             );
         }
-        assert!(!dir.join("model.yaml").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("model.yaml")).unwrap(),
+            model_yaml("")
+        );
         fs::create_dir(dir.join("working")).unwrap();
         fs::hard_link(dir.join(ORIGINAL), dir.join("working/linked.3mf")).unwrap();
         for slicer in [Slicer::Bambu, Slicer::Orca] {
             assert_eq!(
                 launch_with(
                     tmp.path(),
-                    "034",
+                    ID,
                     "working/linked.3mf",
                     "open",
                     slicer,
@@ -928,13 +1002,16 @@ pub(crate) mod tests {
             r"working/..\outside.3mf",
         ] {
             assert_eq!(
-                fork(tmp.path(), "034", request(path)).unwrap_err().code,
+                fork(tmp.path(), ID, request(path)).unwrap_err().code,
                 "INVALID_PATH",
                 "{path}"
             );
         }
         assert!(!dir.join("working").exists());
-        assert!(!dir.join("model.yaml").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("model.yaml")).unwrap(),
+            model_yaml("")
+        );
     }
 
     #[test]
@@ -958,13 +1035,13 @@ pub(crate) mod tests {
         let mut alias = request("working/a.3mf");
         alias.source = "alias.3mf".into();
         for req in [request("X2D/escape.3mf"), alias] {
-            assert_eq!(
-                fork(tmp.path(), "034", req).unwrap_err().code,
-                "INVALID_PATH"
-            );
+            assert_eq!(fork(tmp.path(), ID, req).unwrap_err().code, "INVALID_PATH");
         }
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
-        assert!(!dir.join("model.yaml").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("model.yaml")).unwrap(),
+            model_yaml("")
+        );
     }
 
     #[test]
@@ -973,7 +1050,7 @@ pub(crate) mod tests {
         scan(tmp.path(), true).unwrap();
         let r = request("working/test.3mf");
         std::thread::scope(|s| {
-            let jobs = [0, 1].map(|_| s.spawn(|| fork(tmp.path(), "034", r.clone())));
+            let jobs = [0, 1].map(|_| s.spawn(|| fork(tmp.path(), ID, r.clone())));
             let results = jobs.map(|job| job.join().unwrap());
             assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
             assert_eq!(
@@ -1023,12 +1100,15 @@ pub(crate) mod tests {
         fs::create_dir(&work).unwrap();
         let r = request("working/copy.3mf");
         fs::set_permissions(&work, fs::Permissions::from_mode(0o555)).unwrap();
-        let err = fork(tmp.path(), "034", r.clone()).unwrap_err();
+        let err = fork(tmp.path(), ID, r.clone()).unwrap_err();
         fs::set_permissions(&work, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(err.code, "IO_ERROR");
-        assert!(!dir.join("model.yaml").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("model.yaml")).unwrap(),
+            model_yaml("")
+        );
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
-        let result = fork(tmp.path(), "034", r.clone());
+        let result = fork(tmp.path(), ID, r.clone());
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         let result = result.unwrap();
         assert!(result.created && result.path == r.target && result.warnings.len() == 1);
@@ -1047,8 +1127,8 @@ pub(crate) mod tests {
 
         let (tmp, dir) = fixture();
         let yaml = dir.join("model.yaml");
-        let original = "schema_version: 1\nnumber: '034'\nname: Example\n";
-        fs::write(&yaml, original).unwrap();
+        let original = model_yaml("schema_version: 1\nname: Example\n");
+        fs::write(&yaml, &original).unwrap();
         // Reading is allowed, but the editor denies replacement of its file.
         let _held = File::options()
             .read(true)
@@ -1056,7 +1136,7 @@ pub(crate) mod tests {
             .open(&yaml)
             .unwrap();
         let req = request("working/副本.3mf");
-        let result = fork(tmp.path(), "034", req.clone()).unwrap();
+        let result = fork(tmp.path(), ID, req.clone()).unwrap();
         assert!(result.created && result.path == req.target);
         assert!(result.warnings.iter().any(|w| w.contains("source")));
         assert_eq!(fs::read_to_string(&yaml).unwrap(), original);
@@ -1064,10 +1144,7 @@ pub(crate) mod tests {
             fs::read(dir.join(result.path)).unwrap(),
             fs::read(dir.join(ORIGINAL)).unwrap()
         );
-        assert_eq!(
-            fork(tmp.path(), "034", req).unwrap_err().code,
-            "TARGET_EXISTS"
-        );
+        assert_eq!(fork(tmp.path(), ID, req).unwrap_err().code, "TARGET_EXISTS");
     }
 
     #[test]
@@ -1077,30 +1154,34 @@ pub(crate) mod tests {
         let path = "X2D/versions/test.3mf";
         fs::create_dir_all(dir.join("X2D/versions")).unwrap();
         fs::copy(dir.join(ORIGINAL), dir.join(path)).unwrap();
-        set_file_notes(root, "034", path, "missing", "").unwrap();
-        assert!(!dir.join("model.yaml").exists());
+        let revision = details(root, ID).unwrap().revision;
+        set_file_notes(root, ID, path, &revision, "").unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("model.yaml")).unwrap(),
+            model_yaml("")
+        );
         let note = "孔径 +0.3 mm\n# PETG: \"蓝色\"";
-        let first = set_file_notes(root, "034", path, "missing", note).unwrap();
-        let same = set_file_notes(root, "034", path, &first.revision, note).unwrap();
+        let first = set_file_notes(root, ID, path, &revision, note).unwrap();
+        let same = set_file_notes(root, ID, path, &first.revision, note).unwrap();
         assert_eq!(same.revision, first.revision);
         let mut copy = request("working/test.3mf");
         copy.source = path.into();
-        fork(root, "034", copy.clone()).unwrap();
+        fork(root, ID, copy.clone()).unwrap();
         let lib = crate::scan::rebuild(root).unwrap();
-        let model = lib.find("034").unwrap();
+        let model = lib.find(ID).unwrap();
         let source = model.find(path).unwrap();
         assert_eq!(source.notes, note);
         assert!(source.forked_from.is_empty());
         let target = model.find(&copy.target).unwrap();
         assert!(target.notes.is_empty());
         assert_eq!(target.forked_from, path);
-        let updated = set_file_notes(root, "034", &copy.target, &model.revision, "new").unwrap();
+        let updated = set_file_notes(root, ID, &copy.target, &model.revision, "new").unwrap();
         assert_eq!(updated.find(path).unwrap().notes, note);
         assert_eq!(updated.find(&copy.target).unwrap().notes, "new");
         // A new Fork reusing an externally vacated name starts clean.
         fs::rename(dir.join(&copy.target), dir.join("moved.3mf")).unwrap();
-        fork(root, "034", copy.clone()).unwrap();
-        let updated = details(root, "034").unwrap();
+        fork(root, ID, copy.clone()).unwrap();
+        let updated = details(root, ID).unwrap();
         assert!(updated.find(&copy.target).unwrap().notes.is_empty());
         assert!(updated.find("moved.3mf").unwrap().notes.is_empty());
         assert_eq!(updated.find(path).unwrap().notes, note);
@@ -1115,11 +1196,11 @@ pub(crate) mod tests {
         fs::write(dir.join("working/print.mp4"), b"movie").unwrap();
         let yaml = dir.join("model.yaml");
         let initial = format!(
-            "notes: global\nfiles:\n  - path: {path} # keep\n    forked_from: {ORIGINAL}\n    custom: [one, two]\n  - path: {ORIGINAL}\n    notes: ignored\nextra: true\n"
+            "id: {ID}\nnotes: global\nfiles:\n  - path: {path} # keep\n    forked_from: {ORIGINAL}\n    custom: [one, two]\n  - path: {ORIGINAL}\n    notes: ignored\nextra: true\n"
         );
         fs::write(&yaml, &initial).unwrap();
         let root = tmp.path();
-        let mut model = details(root, "034").unwrap();
+        let mut model = details(root, ID).unwrap();
         assert!(model.find(ORIGINAL).unwrap().notes.is_empty());
         for invalid in [
             ORIGINAL,
@@ -1127,11 +1208,11 @@ pub(crate) mod tests {
             "working/../other.3mf",
             "working/missing.3mf",
         ] {
-            assert!(set_file_notes(root, "034", invalid, &model.revision, "x").is_err());
+            assert!(set_file_notes(root, ID, invalid, &model.revision, "x").is_err());
         }
         assert_eq!(fs::read_to_string(&yaml).unwrap(), initial);
         for notes in ["配色 #1\n第二行", "updated", ""] {
-            model = set_file_notes(root, "034", path, &model.revision, notes).unwrap();
+            model = set_file_notes(root, ID, path, &model.revision, notes).unwrap();
             assert_eq!(model.notes, "global");
             assert_eq!(model.find(path).unwrap().forked_from, ORIGINAL);
             assert_eq!(model.find(path).unwrap().notes, notes);
@@ -1141,10 +1222,10 @@ pub(crate) mod tests {
         assert!(text.contains("notes: ignored") && text.contains("extra: true"));
         // Appending to a block list creates a flow mapping inside that list.
         let target = "working/appended.3mf";
-        let copy = fork(root, "034", request(target)).unwrap();
+        let copy = fork(root, ID, request(target)).unwrap();
         assert!(copy.warnings.is_empty(), "{copy:?}");
-        let revision = details(root, "034").unwrap().revision;
-        let saved = set_file_notes(root, "034", target, &revision, "separate").unwrap();
+        let revision = details(root, ID).unwrap().revision;
+        let saved = set_file_notes(root, ID, target, &revision, "separate").unwrap();
         let file = saved.find(target).unwrap();
         assert_eq!(file.notes, "separate");
         assert_eq!(file.forked_from, ORIGINAL);
@@ -1156,15 +1237,17 @@ pub(crate) mod tests {
         let (tmp, dir) = fixture();
         let root = tmp.path();
         let yaml = dir.join("model.yaml");
-        let text = "# custom metadata\nname: Old # keep here\nnumber: '034'\ntags:\n  - first\n  - second\nfiles:\n  - path: working/old.3mf # precious note\n    custom: [one, two]\n    forked_from: original.3mf\nextra: {task: test}\n";
+        let text = model_yaml(
+            "# custom metadata\nname: Old # keep here\ntags:\n  - first\n  - second\nfiles:\n  - path: working/old.3mf # precious note\n    custom: [one, two]\n    forked_from: original.3mf\nextra: {task: test}\n",
+        );
         fs::write(&yaml, text).unwrap();
-        let r = fork(root, "034", request("working/again.3mf")).unwrap();
+        let r = fork(root, ID, request("working/again.3mf")).unwrap();
         assert!(r.warnings.is_empty(), "{r:?}");
-        let m = details(root, "034").unwrap();
+        let m = details(root, ID).unwrap();
         let notes = "line 1\nline 2 # test\nurl: https://example.org".to_string();
         let m = update(
             root,
-            "034",
+            ID,
             Patch {
                 revision: m.revision,
                 name: Some("name: # 2".into()),

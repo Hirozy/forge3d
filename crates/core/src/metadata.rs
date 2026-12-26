@@ -26,8 +26,16 @@ pub fn open_relative(root: &Path, rel: &str) -> io::Result<File> {
             "Expected a relative path",
         ));
     }
-    let (parents, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-    child_file(&open_dir(root, parents)?, file)
+    open_below(open_root(root)?, rel)
+}
+
+pub fn open_below(mut dir: Directory, rel: &str) -> io::Result<File> {
+    let mut parts = rel.split('/');
+    let file = parts.next_back().unwrap_or_default();
+    for part in parts {
+        dir = child_dir(&dir, part)?;
+    }
+    child_file(&dir, file)
 }
 
 pub fn read_metadata(dir: &Directory, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
@@ -63,8 +71,8 @@ pub fn yaml_revision(data: Option<&[u8]>) -> String {
     )
 }
 
-pub fn valid_number(number: &str) -> bool {
-    number.len() >= 3 && number.bytes().all(|v| v.is_ascii_digit())
+pub fn model_uuid(id: &str) -> Option<uuid::Uuid> {
+    uuid::Uuid::try_parse(id).ok().filter(|id| !id.is_nil())
 }
 
 // Keep the whole mapping for roundtripping unknown fields. Presence is
@@ -89,15 +97,6 @@ pub fn parse_model_metadata(data: &[u8]) -> Result<Mapping> {
             "INVALID_METADATA",
             format!("Unsupported schema_version {version}."),
             format!("不支持的 schema_version {version}"),
-        ));
-    }
-    if let Some(number) = doc.get("number")
-        && !valid_number(&scalar(number))
-    {
-        return Err(AppError::new(
-            "INVALID_METADATA",
-            "The model number must contain at least three digits.",
-            "编号应为至少三位数字",
         ));
     }
     for key in [
@@ -212,15 +211,15 @@ mod tests {
             "",
             "name: [x]",
             "name: invalid\n---\nname: ignore",
-            "number: '03'",
+            "id: [invalid]",
             "files: {a: b}",
             "favorite: [false]",
             "schema_version: 12",
         ] {
             assert!(parse_model_metadata(input.as_bytes()).is_err(), "{input}");
         }
-        let yaml = parse_model_metadata(b"number: '034'\nunknown: [a, b]\nurl: null").unwrap();
-        assert_eq!(yaml["number"], "034");
+        let yaml = parse_model_metadata(b"unknown: [a, b]\nurl: null").unwrap();
+        assert_eq!(yaml["unknown"][0], "a");
         assert!(yaml.contains_key("url"));
     }
 }

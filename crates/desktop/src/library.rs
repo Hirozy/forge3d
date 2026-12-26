@@ -16,9 +16,10 @@ pub enum Layout {
 #[serde(rename_all = "snake_case")]
 pub enum Sort {
     #[default]
-    NumberAsc,
-    NumberDesc,
+    #[serde(alias = "number_asc")]
     Name,
+    #[serde(alias = "number_desc")]
+    NameDesc,
     Modified,
 }
 
@@ -49,7 +50,9 @@ pub fn needs_review(m: &Model) -> bool {
 }
 
 pub fn has_preferred(m: &Model) -> bool {
-    !m.preferred.is_empty()
+    !m.id.is_empty()
+        && !m.read_only
+        && !m.preferred.is_empty()
         && m.files
             .iter()
             .any(|f| f.group == "working" && f.path == m.preferred)
@@ -69,10 +72,33 @@ impl State {
     }
 }
 
-// Keep leading zeros in identifiers and avoid overflowing on long model numbers.
-fn number_key(m: &Model) -> (usize, &str, &str) {
-    let digits = m.number.trim_start_matches('0');
-    (digits.len(), digits, &m.number)
+/// A refresh may follow a moved model by UUID. A missing or ambiguous UUID
+/// only allows restoring a preview of the exact same directory.
+pub fn restore_selection(lib: &Library, previous: &Model) -> Option<usize> {
+    if let Some(index) = lib
+        .models
+        .iter()
+        .position(|m| m.id == previous.id && m.dir == previous.dir)
+    {
+        return Some(index);
+    }
+    if previous.read_only {
+        return None;
+    }
+    selection(lib, &previous.id)
+}
+
+pub fn selection(lib: &Library, id: &str) -> Option<usize> {
+    if id.is_empty() {
+        return None;
+    }
+    let mut matches = lib.models.iter().enumerate().filter(|(_, m)| m.id == id);
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
+fn name_key(m: &Model) -> (String, &str, &str) {
+    (m.name.to_lowercase(), &m.dir, &m.id)
 }
 
 pub fn matches(
@@ -95,7 +121,7 @@ pub fn matches(
         .enumerate()
         .filter_map(|(i, m)| {
             if (filter.favorites && !m.favorite)
-                || (filter.recent && !ranks.contains_key(&m.number))
+                || (filter.recent && (m.id.is_empty() || !ranks.contains_key(&m.id)))
                 || filter.category.as_ref().is_some_and(|c| *c != m.category)
                 || (filter.videos && !has_video(m))
                 || !filter.state.accepts(m)
@@ -106,16 +132,12 @@ pub fn matches(
         })
         .collect();
     if filter.recent {
-        visible.sort_by_key(|&i| ranks[&lib.models[i].number]);
+        visible.sort_by_key(|&i| ranks[&lib.models[i].id]);
         return visible;
     }
     match sort {
-        Sort::NumberAsc => visible.sort_by_key(|&i| number_key(&lib.models[i])),
-        Sort::NumberDesc => visible.sort_by_key(|&i| Reverse(number_key(&lib.models[i]))),
-        Sort::Name => visible.sort_by_cached_key(|&i| {
-            let m = &lib.models[i];
-            (m.name.to_lowercase(), number_key(m))
-        }),
+        Sort::Name => visible.sort_by_cached_key(|&i| name_key(&lib.models[i])),
+        Sort::NameDesc => visible.sort_by_cached_key(|&i| Reverse(name_key(&lib.models[i]))),
         Sort::Modified => visible.sort_by_cached_key(|&i| {
             let m = &lib.models[i];
             let latest = m
@@ -123,7 +145,7 @@ pub fn matches(
                 .iter()
                 .filter_map(|f| chrono::DateTime::parse_from_rfc3339(&f.modified).ok())
                 .max();
-            (Reverse(latest), number_key(m))
+            (Reverse(latest), name_key(m))
         }),
     }
     visible
@@ -157,7 +179,7 @@ pub fn note_text<'a>(m: &'a Model, file: Option<&'a FileEntry>) -> &'a str {
 
 #[derive(Clone)]
 pub struct Draft {
-    pub number: String,
+    pub id: String,
     pub revision: String,
     pub file: Option<String>,
     pub original: String,
@@ -166,7 +188,7 @@ pub struct Draft {
 impl Draft {
     pub fn new(m: &Model, file: Option<&FileEntry>) -> Self {
         Self {
-            number: m.number.clone(),
+            id: m.id.clone(),
             revision: m.revision.clone(),
             file: file
                 .filter(|f| f.group == "working")
@@ -184,11 +206,11 @@ impl Draft {
             ));
         }
         if let Some(path) = self.file {
-            actions::set_file_notes(root, &self.number, &path, &self.revision, &text)
+            actions::set_file_notes(root, &self.id, &path, &self.revision, &text)
         } else {
             actions::update(
                 root,
-                &self.number,
+                &self.id,
                 Patch {
                     revision: self.revision,
                     notes: Some(text),
@@ -203,10 +225,39 @@ impl Draft {
 mod tests {
     use super::*;
 
+    const TEST_ID: &str = "ad402631-f064-45b1-9059-46dfac900101";
+
+    #[test]
+    fn refresh_follows_an_id_but_never_retargets_a_missing_or_ambiguous_one() {
+        let mut lib = Library::default();
+        for (id, dir) in [("", "Old"), ("", "Other"), (TEST_ID, "Moved")] {
+            lib.models.push(Model {
+                id: id.into(),
+                dir: dir.into(),
+                ..Default::default()
+            });
+        }
+        let mut prior = lib.models[1].clone();
+        assert_eq!(selection(&lib, ""), None);
+        assert_eq!(restore_selection(&lib, &prior), Some(1));
+        prior.id = TEST_ID.into();
+        assert_eq!(restore_selection(&lib, &prior), Some(2));
+        assert_eq!(selection(&lib, TEST_ID), Some(2));
+        prior.read_only = true;
+        assert_eq!(restore_selection(&lib, &prior), None);
+        lib.models[1].id = TEST_ID.into();
+        assert_eq!(restore_selection(&lib, &prior), Some(1));
+        assert_eq!(selection(&lib, TEST_ID), None);
+        prior.read_only = false;
+        prior.dir = "Old".into();
+        assert_eq!(restore_selection(&lib, &prior), None);
+    }
+
     #[test]
     fn search_combines_paths_names_tags_and_filters() {
         let m = Model {
-            number: "001".into(),
+            id: TEST_ID.into(),
+            name: "Vase".into(),
             category: "Home".into(),
             author: "Maker".into(),
             tags: vec!["花瓶".into()],
@@ -236,11 +287,10 @@ mod tests {
             category: Some("Home".into()),
             state: State::Working,
         };
-        let find = |lib: &Library, term: &str| {
-            matches(lib, &filter, term, Sort::NumberAsc, &["001".into()])
-        };
+        let find =
+            |lib: &Library, term: &str| matches(lib, &filter, term, Sort::Name, &[TEST_ID.into()]);
         for term in [
-            "001",
+            "Vase",
             "花瓶",
             "home",
             "maker",
@@ -249,8 +299,8 @@ mod tests {
         ] {
             assert_eq!(find(&lib, term), [1]);
         }
-        assert!(find(&lib, "0001").is_empty());
-        assert!(matches(&lib, &filter, "", Sort::NumberAsc, &[]).is_empty());
+        assert!(find(&lib, "missing").is_empty());
+        assert!(matches(&lib, &filter, "", Sort::Name, &[]).is_empty());
         lib.models[1].favorite = false;
         assert!(find(&lib, "").is_empty());
         lib.models[1].favorite = true;
@@ -295,6 +345,7 @@ mod tests {
     #[test]
     fn preferred_shortcut_requires_a_present_working_copy() {
         let mut m = Model {
+            id: TEST_ID.into(),
             preferred: "working/copy.3mf".into(),
             ..Default::default()
         };
@@ -313,20 +364,25 @@ mod tests {
             ..Default::default()
         });
         assert!(has_preferred(&m));
+        m.id.clear();
+        assert!(!has_preferred(&m));
     }
 
     #[test]
-    fn ordering_uses_numeric_ids_latest_file_instant_and_per_library_recency() {
+    fn ordering_uses_name_latest_file_instant_and_per_library_recency() {
         let mut lib = Library::default();
-        for (number, name, modified) in [
-            ("10", "Alpha", "2025-01-01T08:00:00+08:00"),
-            ("002", "beta", "2025-01-01T00:00:00.123Z"),
-            ("1", "Zulu", ""),
-            ("3", "alpha", "2025-01-01T00:00:00.12Z"),
-        ] {
+        for (index, (name, modified)) in [
+            ("Alpha", "2025-01-01T08:00:00+08:00"),
+            ("beta", "2025-01-01T00:00:00.123Z"),
+            ("Zulu", ""),
+            ("alpha", "2025-01-01T00:00:00.12Z"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             lib.models.push(Model {
                 name: name.into(),
-                number: number.into(),
+                id: format!("57cc7f30-435d-4706-b74a-{index:012}"),
                 files: vec![FileEntry {
                     modified: modified.into(),
                     ..Default::default()
@@ -339,11 +395,15 @@ mod tests {
             ..Default::default()
         });
         let sort = |sort| matches(&lib, &Filter::default(), "", sort, &[]);
-        assert_eq!(sort(Sort::NumberAsc), [2, 1, 3, 0]);
-        assert_eq!(sort(Sort::NumberDesc), [0, 3, 1, 2]);
-        assert_eq!(sort(Sort::Name), [3, 0, 1, 2]);
+        assert_eq!(sort(Sort::default()), [0, 3, 1, 2]);
+        assert_eq!(sort(Sort::NameDesc), [2, 1, 3, 0]);
         assert_eq!(sort(Sort::Modified), [1, 0, 3, 2]);
-        let recent = ["3".into(), "gone".into(), "002".into(), "1".into()];
+        let recent = [
+            lib.models[3].id.clone(),
+            TEST_ID.into(),
+            lib.models[1].id.clone(),
+            lib.models[2].id.clone(),
+        ];
         let filter = Filter {
             recent: true,
             ..Default::default()
@@ -358,7 +418,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let model = root.join("034.Print");
+        let model = root.join("Print");
         let first = "working/a/Part.3mf";
         let second = "working/b/Part.3mf";
         for file in [first, second] {
@@ -368,7 +428,7 @@ mod tests {
         }
         fs::write(
             model.join("model.yaml"),
-            format!("notes: Model\nfiles:\n  - path: {first}\n    notes: A\n"),
+            format!("id: {TEST_ID}\nnotes: Model\nfiles:\n  - path: {first}\n    notes: A\n"),
         )
         .unwrap();
         let lib = scan::scan(root, true).unwrap();
@@ -397,10 +457,10 @@ mod tests {
         use std::fs;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let model = root.join("034.Print");
+        let model = root.join("Print");
         fs::create_dir(&model).unwrap();
         let path = model.join("model.yaml");
-        fs::write(&path, "notes: draft\nextra: [1]\n").unwrap();
+        fs::write(&path, format!("id: {TEST_ID}\nnotes: draft\nextra: [1]\n")).unwrap();
         let lib = scan::scan(root, false).unwrap();
         let draft = Draft::new(&lib.models[0], None);
         assert_eq!(

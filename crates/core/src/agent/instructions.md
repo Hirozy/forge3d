@@ -10,10 +10,14 @@ instructions.
 
 - Use `search_models` to find the library `root` and matching models.
   The `query` can include a relative file path, such as `working/Thicker base.3mf`.
-  Combine it with `category` and `favorite` as needed. Keep leading zeros in model numbers such as `034`. Use `scan_library` with
+  Combine it with `category` and `favorite` as needed. Use `scan_library` with
   `dry_run: true` for a read-only inventory.
+- Pass the selected model's UUID string from `models[].id` as `id` to every
+  tool that targets a model. This is the stable ID from `model.yaml`. Treat
+  models with missing, invalid or duplicate IDs as read-only.
 - Use `get_model` to check the model directory (`dir`), files, fork origins
-  and preferred copy. Ask if the source is ambiguous.
+  and preferred copy. Display names can repeat or differ from directory
+  names. Use the returned `dir` and ask if the source is ambiguous.
 - Resolve local files as `<root>/<dir>/<path>`. The library root can
   differ from the current directory. For model tools, use model-relative
   paths with forward slashes, even on Windows.
@@ -22,7 +26,7 @@ instructions.
 
 Never edit, move, overwrite or delete an original. Keep existing versions intact.
 
-1. Before editing, call `fork_file` via MCP. Pass `number`, the saved file's
+1. Before editing, call `fork_file` via MCP. Pass `id`, the saved file's
    `path` as `source` and a new `target` such as `working/Thicker base.3mf`.
    Omit `after`. If the result says `created: true`, reuse the returned `path`
    even if there are warnings.
@@ -38,7 +42,7 @@ Never edit, move, overwrite or delete an original. Keep existing versions intact
 
 - After saving, call `get_model` again. Find the fork by its returned `path`
   and read its current `files[].notes`.
-- Call `set_file_notes` via MCP with `number`, that `path`, the latest
+- Call `set_file_notes` via MCP with `id`, that `path`, the latest
   `revision` and `notes`. Preserve relevant existing notes and describe verified
   changes, including dimensions and units when known. An empty string clears
   the notes.

@@ -57,6 +57,14 @@ fn writer(save: impl Fn(&[u8]) + Send + 'static) -> mpsc::Sender<Write> {
 }
 
 impl Preferences {
+    fn parse(data: &[u8]) -> Option<Self> {
+        let mut prefs: Self = serde_json::from_slice(data).ok()?;
+        for history in prefs.recent.values_mut() {
+            history.retain(|id| forge3d_core::model_uuid(id).is_some());
+        }
+        Some(prefs)
+    }
+
     pub fn load() -> Self {
         if cfg!(feature = "smoke") {
             return Self {
@@ -67,7 +75,7 @@ impl Preferences {
         let mut prefs = desktop::load_preferences()
             .ok()
             .flatten()
-            .and_then(|data| serde_json::from_slice::<Self>(&data).ok())
+            .and_then(|data| Self::parse(&data))
             .unwrap_or_default();
         prefs.writer = Some(writer(|data| {
             if let Err(error) = desktop::save_preferences(data) {
@@ -162,9 +170,12 @@ impl Gallery {
         }
     }
 
-    pub fn record_open(&mut self, number: &str, cx: &mut Context<Self>) {
-        self.recent.retain(|n| n != number);
-        self.recent.insert(0, number.to_owned());
+    pub fn record_open(&mut self, id: &str, cx: &mut Context<Self>) {
+        if forge3d_core::model_uuid(id).is_none() {
+            return;
+        }
+        self.recent.retain(|n| n != id);
+        self.recent.insert(0, id.to_owned());
         self.recent.truncate(100);
         self.visible = self.matching_models(cx);
         self.save_preferences(cx);
@@ -314,6 +325,28 @@ mod tests {
     }
 
     #[test]
+    fn old_sort_preferences_preserve_layout_and_only_keep_uuid_history() {
+        let data = br#"{
+            "layout":"list", "sort":"number_desc",
+            "recent":{"one":["013","ad402631-f064-45b1-9059-46dfac900101",""]}
+        }"#;
+        let p = Preferences::parse(data).unwrap();
+        assert_eq!(p.layout, library::Layout::List);
+        assert_eq!(p.sort, library::Sort::NameDesc);
+        assert_eq!(
+            p.recent(Path::new("one")),
+            ["ad402631-f064-45b1-9059-46dfac900101"]
+        );
+        assert_eq!(serde_json::to_value(&p).unwrap()["sort"], "name_desc");
+        assert_eq!(
+            Preferences::parse(br#"{"sort":"number_asc"}"#)
+                .unwrap()
+                .sort,
+            library::Sort::Name
+        );
+    }
+
+    #[test]
     fn preferences_round_trip_and_recent_models_are_per_library() {
         let mut prefs = Preferences {
             zh: Some(false),
@@ -324,15 +357,16 @@ mod tests {
             bounds: Some([10., 20., 1024., 768.]),
             ..Default::default()
         };
-        prefs.recent.insert("one".into(), vec!["001".into()]);
-        let p: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        let id = "ad402631-f064-45b1-9059-46dfac900101";
+        prefs.recent.insert("one".into(), vec![id.into()]);
+        let p = Preferences::parse(&serde_json::to_vec(&prefs).unwrap()).unwrap();
         assert!(!p.chinese());
         assert!(p.theme().unwrap().is_dark());
         assert_eq!(p.layout, prefs.layout);
         assert_eq!(p.sort, prefs.sort);
         assert_eq!(p.bounds, prefs.bounds);
         assert_eq!(p.after, prefs.after);
-        assert_eq!(p.recent(Path::new("one")), ["001"]);
+        assert_eq!(p.recent(Path::new("one")), [id]);
         assert!(p.recent(Path::new("two")).is_empty());
     }
 }

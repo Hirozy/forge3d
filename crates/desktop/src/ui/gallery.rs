@@ -181,9 +181,8 @@ impl Gallery {
 
     pub(super) fn sort_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let symbol = match self.sort {
-            Sort::NumberAsc => "arrow-down-0-1",
-            Sort::NumberDesc => "arrow-down-1-0",
             Sort::Name => "arrow-down-a-z",
+            Sort::NameDesc => "arrow-down-z-a",
             Sort::Modified => "clock-arrow-down",
         };
         let button = menu_button(
@@ -196,9 +195,8 @@ impl Gallery {
             button,
             Some(self.sort),
             [
-                (Sort::NumberAsc, self.t("编号升序", "Number, ascending")),
-                (Sort::NumberDesc, self.t("编号降序", "Number, descending")),
-                (Sort::Name, self.t("按名称", "Name")),
+                (Sort::Name, self.t("名称升序", "Name, ascending")),
+                (Sort::NameDesc, self.t("名称降序", "Name, descending")),
                 (Sort::Modified, self.t("最近修改", "Last modified")),
             ],
             cx,
@@ -255,7 +253,7 @@ impl Gallery {
             .on_click(|_, _, cx| cx.stop_propagation())
             .tooltip(format!("{title} · {}", m.preferred));
         // A background rescan may reorder models while a menu is open.
-        let number = m.number.clone();
+        let id = m.id.clone();
         let path = m.preferred.clone();
         let root = self.root.clone();
         div()
@@ -272,7 +270,7 @@ impl Gallery {
                         && v.library
                             .models
                             .get(i)
-                            .is_some_and(|m| m.number == number && m.preferred == path)
+                            .is_some_and(|m| m.id == id && m.preferred == path)
                     {
                         v.open_preferred(i, slicer, w, cx);
                     }

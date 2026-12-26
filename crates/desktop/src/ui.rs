@@ -204,7 +204,7 @@ impl Gallery {
         let history: std::collections::HashSet<_> = self.recent.iter().collect();
         for m in &self.library.models {
             *categories.entry(&m.category).or_default() += 1;
-            recent += usize::from(history.contains(&m.number));
+            recent += usize::from(!m.id.is_empty() && history.contains(&m.id));
             favorites += usize::from(m.favorite);
             videos += usize::from(library::has_video(m));
         }
@@ -506,8 +506,8 @@ impl Gallery {
                     .id("gallery-search")
                     .tooltip({
                         let hint = self.t(
-                            "搜索名称、编号、作者、分类、标签或文件路径",
-                            "Search by name, number, author, category, tag or file path",
+                            "搜索名称、作者、分类、标签或文件路径",
+                            "Search by name, author, category, tag or file path",
                         );
                         move |window, cx| Tooltip::new(hint).build(window, cx)
                     })
@@ -581,7 +581,11 @@ impl Gallery {
             .when(selected, |e| e.border_2())
             .hover(move |s| s.border_color(p.accent).shadow_sm())
             .tooltip({
-                let title = m.name.clone();
+                let title = if m.name == m.dir {
+                    m.name.clone()
+                } else {
+                    format!("{}\n{}", m.name, m.dir)
+                };
                 move |window, cx| Tooltip::new(title.clone()).build(window, cx)
             })
             .on_click(cx.listener(move |v, event: &ClickEvent, w, cx| {
@@ -638,12 +642,7 @@ impl Gallery {
                         row()
                             .gap_2()
                             .text_size(px(12.))
-                            .text_color(p.muted)
-                            .child(
-                                div()
-                                    .text_color(if selected { p.accent } else { p.muted })
-                                    .child(format!("#{}", m.number)),
-                            )
+                            .text_color(if selected { p.accent } else { p.muted })
                             .child(div().flex_1().truncate().child(label))
                             .when(library::needs_review(m), |el| {
                                 el.child(

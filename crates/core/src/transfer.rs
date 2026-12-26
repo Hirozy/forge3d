@@ -66,7 +66,7 @@ impl Selection {
     pub fn copy_into(
         &self,
         root: &Path,
-        number: &str,
+        id: &str,
         destination: Destination,
         name: &str,
         mut progress: impl FnMut(u8),
@@ -75,7 +75,7 @@ impl Selection {
             return Err(destination.too_large());
         }
         let mut source = self.checked()?;
-        let (pending, mut writer) = uploads::begin(root, number, destination, name)?;
+        let (pending, mut writer) = uploads::begin(root, id, destination, name)?;
         let mut buffer = vec![0; 256 * 1024];
         let mut total = 0;
         let mut previous = 0;
@@ -101,7 +101,7 @@ impl Selection {
         if total != self.size {
             return Err(changed());
         }
-        pending.finish(root, number, total)
+        pending.finish(root, id, total)
     }
 }
 
@@ -124,7 +124,7 @@ pub fn save_as(root: &Path, model: &Model, path: &str, target: &Path) -> Result<
 mod tests {
     use super::*;
     use crate::{
-        actions::tests::{ORIGINAL, fixture},
+        actions::tests::{ID, ORIGINAL, fixture},
         details,
     };
     use std::fs;
@@ -139,7 +139,7 @@ mod tests {
         let picked = Selection::new(path.clone()).unwrap();
         let mut progress = Vec::new();
         let model = picked
-            .copy_into(&root, "034", Destination::Assets, picked.name(), |p| {
+            .copy_into(&root, ID, Destination::Assets, picked.name(), |p| {
                 progress.push(p)
             })
             .unwrap();
@@ -158,15 +158,10 @@ mod tests {
         assert!(picked.checked_path().is_err());
         assert!(
             picked
-                .copy_into(&root, "034", Destination::Assets, "two.pdf", |_| {})
+                .copy_into(&root, ID, Destination::Assets, "two.pdf", |_| {})
                 .is_err()
         );
-        assert!(
-            details(&root, "034")
-                .unwrap()
-                .find("assets/two.pdf")
-                .is_err()
-        );
+        assert!(details(&root, ID).unwrap().find("assets/two.pdf").is_err());
     }
 
     #[cfg(unix)]
@@ -180,7 +175,7 @@ mod tests {
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(Selection::new(link).is_err());
         let picked = Selection::new(path.clone()).unwrap();
-        let result = picked.copy_into(&root, "034", Destination::Assets, picked.name(), |_| {
+        let result = picked.copy_into(&root, ID, Destination::Assets, picked.name(), |_| {
             fs::rename(&path, root.join("old.txt")).unwrap();
             fs::write(&path, b"more").unwrap();
         });

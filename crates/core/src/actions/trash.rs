@@ -73,13 +73,13 @@ fn clear_references(dir: &Directory, model: &Model, path: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn trash(root: &Path, number: &str, request: TrashRequest) -> Result<Vec<AppError>> {
-    trash_with(root, number, request, crate::platform::trash)
+pub fn trash(root: &Path, id: &str, request: TrashRequest) -> Result<Vec<AppError>> {
+    trash_with(root, id, request, crate::platform::trash)
 }
 
 fn trash_with(
     root: &Path,
-    number: &str,
+    id: &str,
     request: TrashRequest,
     recycle: impl FnOnce(&Path, &Directory) -> Result<()>,
 ) -> Result<Vec<AppError>> {
@@ -92,7 +92,7 @@ fn trash_with(
         ));
     }
     let _lock = lock_library(root)?;
-    let model = details(root, number)?;
+    let model = details(root, id)?;
     ensure_writable(&model)?;
     if request.revision != model.revision {
         return Err(revision_conflict(&model));
@@ -169,12 +169,12 @@ fn trash_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::tests::{ORIGINAL, fixture};
+    use crate::actions::tests::{ID, ORIGINAL, fixture, model_yaml};
     use crate::metadata::parse_model_metadata;
     use std::fs;
 
     fn select(root: &Path, path: &str) -> TrashRequest {
-        let model = details(root, "034").unwrap();
+        let model = details(root, ID).unwrap();
         let file = model.find(path).unwrap();
         TrashRequest {
             path: path.into(),
@@ -200,14 +200,14 @@ mod tests {
             fs::write(dir.join(&path), &bytes).unwrap();
             fs::write(dir.join(&sibling), &bytes).unwrap();
             let yaml = format!(
-                "# keep\nname: My model\npreferred: {path}\ncover: {path}\nfiles:\n  - path: {path} # my note\n    custom: keep\n    forked_from: {ORIGINAL}\n    notes: first version\n  - path: {sibling}\n    forked_from: {path}\n    notes: next version\nextra: true\n"
+                "# keep\nid: {ID}\nname: My model\npreferred: {path}\ncover: {path}\nfiles:\n  - path: {path} # my note\n    custom: keep\n    forked_from: {ORIGINAL}\n    notes: first version\n  - path: {sibling}\n    forked_from: {path}\n    notes: next version\nextra: true\n"
             );
             let metadata = dir.join("model.yaml");
             fs::write(&metadata, yaml).unwrap();
             scan(root, true).unwrap();
             let request = select(root, &path);
             let trash = root.join("recycled");
-            let warnings = trash_with(root, "034", request, |file, _| {
+            let warnings = trash_with(root, ID, request, |file, _| {
                 assert_eq!(file, dir.join(&path));
                 fs::rename(file, &trash)?;
                 Ok(())
@@ -217,7 +217,7 @@ mod tests {
             assert_eq!(fs::read(trash).unwrap(), bytes);
             assert_eq!(fs::read(dir.join(ORIGINAL)).unwrap(), bytes);
             assert_eq!(fs::read(dir.join(&sibling)).unwrap(), bytes);
-            let m = details(root, "034").unwrap();
+            let m = details(root, ID).unwrap();
             assert!(m.find(&path).is_err());
             assert!(m.preferred.is_empty() && m.cover.is_empty());
             assert_eq!(m.find(&sibling).unwrap().forked_from, path);
@@ -233,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn clears_generated_fork_origin_without_creating_metadata_for_external_copies() {
+    fn clears_generated_fork_origin_without_modifying_metadata_for_external_copies() {
         let (tmp, dir) = fixture();
         let root = tmp.path();
         let path = "working/test.3mf";
@@ -243,12 +243,15 @@ mod tests {
         };
         fs::create_dir(dir.join("working")).unwrap();
         fs::copy(dir.join(ORIGINAL), dir.join(path)).unwrap();
-        trash_with(root, "034", select(root, path), recycle).unwrap();
-        assert!(!dir.join("model.yaml").exists());
+        trash_with(root, ID, select(root, path), recycle).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("model.yaml")).unwrap(),
+            model_yaml("")
+        );
         fs::rename(root.join("recycled"), root.join("first")).unwrap();
         crate::actions::fork(
             root,
-            "034",
+            ID,
             crate::ForkRequest {
                 source: ORIGINAL.into(),
                 target: path.into(),
@@ -257,16 +260,16 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !details(root, "034")
+            !details(root, ID)
                 .unwrap()
                 .find(path)
                 .unwrap()
                 .forked_from
                 .is_empty()
         );
-        let revision = details(root, "034").unwrap().revision;
-        crate::actions::set_file_notes(root, "034", path, &revision, "first try").unwrap();
-        let warnings = trash_with(root, "034", select(root, path), recycle).unwrap();
+        let revision = details(root, ID).unwrap().revision;
+        crate::actions::set_file_notes(root, ID, path, &revision, "first try").unwrap();
+        let warnings = trash_with(root, ID, select(root, path), recycle).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         let saved = fs::read_to_string(dir.join("model.yaml")).unwrap();
         assert!(!saved.contains(path), "{saved}");
@@ -292,26 +295,26 @@ mod tests {
             let mut request = select(root, path);
             request.path = invalid.into();
             assert_eq!(
-                trash_with(root, "034", request, refuse).unwrap_err().code,
+                trash_with(root, ID, request, refuse).unwrap_err().code,
                 "INVALID_PATH"
             );
         }
         let stale = select(root, path);
         fs::write(dir.join(path), "saved from slicer").unwrap();
         assert_eq!(
-            trash_with(root, "034", stale, refuse).unwrap_err().code,
+            trash_with(root, ID, stale, refuse).unwrap_err().code,
             "FILE_CHANGED"
         );
         let stale = select(root, path);
-        fs::write(dir.join("model.yaml"), "favorite: true\n").unwrap();
+        fs::write(dir.join("model.yaml"), model_yaml("favorite: true\n")).unwrap();
         assert_eq!(
-            trash_with(root, "034", stale, refuse).unwrap_err().code,
+            trash_with(root, ID, stale, refuse).unwrap_err().code,
             "METADATA_CONFLICT"
         );
         fs::hard_link(dir.join(ORIGINAL), dir.join("working/link.3mf")).unwrap();
         let linked = select(root, "working/link.3mf");
         assert_eq!(
-            trash_with(root, "034", linked, refuse).unwrap_err().code,
+            trash_with(root, ID, linked, refuse).unwrap_err().code,
             "INVALID_PATH"
         );
         #[cfg(unix)]
@@ -319,7 +322,7 @@ mod tests {
             let stale = select(root, path);
             fs::rename(dir.join("working"), dir.join("elsewhere")).unwrap();
             std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("working")).unwrap();
-            assert!(trash_with(root, "034", stale, refuse).is_err());
+            assert!(trash_with(root, ID, stale, refuse).is_err());
         }
         assert!(dir.join(ORIGINAL).is_file() && dir.join(path).is_file());
     }
@@ -331,10 +334,10 @@ mod tests {
         let path = "working/copy.3mf";
         fs::create_dir(dir.join("working")).unwrap();
         fs::copy(dir.join(ORIGINAL), dir.join(path)).unwrap();
-        let yaml = format!("preferred: {path}\n");
+        let yaml = format!("id: {ID}\npreferred: {path}\n");
         fs::write(dir.join("model.yaml"), &yaml).unwrap();
         for fail in [false, true] {
-            let error = trash_with(root, "034", select(root, path), |_, _| {
+            let error = trash_with(root, ID, select(root, path), |_, _| {
                 if fail {
                     Err(AppError::new("TRASH_FAILED", "Failed", "失败"))
                 } else {
@@ -348,16 +351,16 @@ mod tests {
         }
         // If a concurrent editor updates YAML during the OS handoff, don't
         // overwrite it or ask the caller to repeat an already completed move.
-        let warnings = trash_with(root, "034", select(root, path), |file, _| {
+        let warnings = trash_with(root, ID, select(root, path), |file, _| {
             fs::rename(file, root.join("recycled"))?;
-            fs::write(dir.join("model.yaml"), "name: External\n")?;
+            fs::write(dir.join("model.yaml"), model_yaml("name: External\n"))?;
             Ok(())
         })
         .unwrap();
         assert_eq!(warnings[0].code, "METADATA_CONFLICT");
         assert_eq!(
             fs::read_to_string(dir.join("model.yaml")).unwrap(),
-            "name: External\n"
+            model_yaml("name: External\n")
         );
         assert!(!dir.join(path).exists());
     }

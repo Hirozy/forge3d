@@ -42,7 +42,7 @@ enum Scan {
 }
 
 struct Destination {
-    number: String,
+    id: String,
     path: Option<String>,
     notice: Option<String>,
 }
@@ -381,7 +381,7 @@ impl Gallery {
 
     fn rescan_after(
         &mut self,
-        number: String,
+        id: String,
         path: Option<String>,
         notice: Option<String>,
         window: &mut Window,
@@ -391,11 +391,7 @@ impl Gallery {
         self.focus.focus(window, cx);
         self.scan_library(
             Scan::Refresh,
-            Some(Destination {
-                number,
-                path,
-                notice,
-            }),
+            Some(Destination { id, path, notice }),
             window,
             cx,
         );
@@ -453,11 +449,11 @@ impl Gallery {
                         view.notice = Some(match target {
                             None => message,
                             Some(t) => format!(
-                                "{} {} · {}",
+                                "{}{} · {}",
                                 t.notice.unwrap_or_else(|| view
                                     .t("已写入，刷新失败", "Saved, refresh failed")
                                     .to_owned()),
-                                t.path.as_deref().unwrap_or(&t.number),
+                                t.path.map(|path| format!(" {path}")).unwrap_or_default(),
                                 message
                             ),
                         });
@@ -465,9 +461,9 @@ impl Gallery {
                     Ok(library) => {
                         let prior = view.selected.map(|i| &view.library.models[i]);
                         let selection = if let Some(t) = &target {
-                            library.models.iter().position(|m| m.number == t.number)
+                            library::selection(&library, &t.id)
                         } else {
-                            prior.and_then(|m| library.models.iter().position(|n| n.dir == m.dir))
+                            prior.and_then(|m| library::restore_selection(&library, m))
                         };
                         let file = selection.and_then(|i| {
                             let path = if let Some(t) = &target {
@@ -478,7 +474,7 @@ impl Gallery {
                             library.models[i].files.iter().position(|f| f.path == path)
                         });
                         if !selection
-                            .is_some_and(|i| prior.is_some_and(|m| m.dir == library.models[i].dir))
+                            .is_some_and(|i| prior.is_some_and(|m| m.id == library.models[i].id))
                         {
                             view.in_detail = false;
                         }
@@ -596,7 +592,10 @@ impl Gallery {
         let (Some(index), Some(draft)) = (self.selected, self.draft.clone()) else {
             return;
         };
-        if self.library.models[index].read_only {
+        if self.library.models[index].read_only
+            || draft.id.is_empty()
+            || draft.id != self.library.models[index].id
+        {
             return;
         }
         if !self.library.indexed {

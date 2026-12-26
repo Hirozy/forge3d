@@ -82,7 +82,7 @@ fn created(result: ForkResult, zh: bool) -> Done {
 }
 
 impl Operation {
-    pub(super) fn execute(self, root: &Path, number: &str, zh: bool) -> Result<Done> {
+    pub(super) fn execute(self, root: &Path, id: &str, zh: bool) -> Result<Done> {
         if !matches!(self, Self::Launch(..)) && !index::indexed(root) {
             return Err(AppError::new(
                 "INDEX_REQUIRED",
@@ -92,7 +92,7 @@ impl Operation {
         }
         match self {
             Self::Update(patch) => {
-                let updated = actions::update(root, number, patch)?;
+                let updated = actions::update(root, id, patch)?;
                 Ok(Done::Updated(Box::new(updated)))
             }
             Self::Fork {
@@ -101,7 +101,7 @@ impl Operation {
                 target,
                 after,
             } => {
-                let current = details(root, number)?;
+                let current = details(root, id)?;
                 let file = current.find(&source.path)?;
                 if current.revision != revision
                     || (file.size, &file.modified) != (source.size, &source.modified)
@@ -118,10 +118,10 @@ impl Operation {
                     after: after.action().into(),
                     slicer: after.slicer(),
                 };
-                Ok(created(actions::fork(root, number, request)?, zh))
+                Ok(created(actions::fork(root, id, request)?, zh))
             }
             Self::Trash(request) => {
-                let warnings = actions::trash(root, number, request)?;
+                let warnings = actions::trash(root, id, request)?;
                 let notice = (!warnings.is_empty()).then(|| {
                     warnings
                         .into_iter()
@@ -136,7 +136,7 @@ impl Operation {
                 })
             }
             Self::Launch(path, action) => {
-                actions::launch(root, number, &path, action.action(), action.slicer())?;
+                actions::launch(root, id, &path, action.action(), action.slicer())?;
                 Ok(Done::Launched {
                     opened: matches!(action, After::Open(_)),
                 })
@@ -236,12 +236,12 @@ mod tests {
     #[test]
     fn metadata_keeps_explicit_clears_and_unchanged_values() {
         let m = Model {
-            name: "001".into(),
+            name: "Vase".into(),
             tags: vec!["a,b".into()],
             author: "Someone".into(),
             ..Default::default()
         };
-        let mut fields = ["001", "", "", "a,b", ""].map(str::to_owned);
+        let mut fields = ["Vase", "", "", "a,b", ""].map(str::to_owned);
         let patch = metadata_patch(&m, fields.clone()).unwrap();
         assert_eq!(patch.name, None);
         assert_eq!(patch.author.as_deref(), Some(""));
@@ -257,8 +257,10 @@ mod tests {
     fn fork_requires_index_checks_changes_and_never_replaces_a_copy() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let model = root.join("001.Draft");
+        let model = root.join("Draft");
         fs::create_dir(&model).unwrap();
+        let id = "c383371a-e019-4880-b24f-fc8e9eaa47c0";
+        fs::write(model.join("model.yaml"), format!("id: {id}\n")).unwrap();
         let path = model.join("print.3mf");
         fs::write(&path, b"original").unwrap();
         let lib = scan::scan(root, false).unwrap();
@@ -270,7 +272,7 @@ mod tests {
                 target: "working/test.3mf".into(),
                 after: After::Copy,
             }
-            .execute(root, &m.number, true)
+            .execute(root, &m.id, true)
         };
         assert_eq!(copy().err().unwrap().code, "INDEX_REQUIRED");
         scan::scan(root, true).unwrap();
@@ -282,14 +284,14 @@ mod tests {
         fs::write(&target, b"edited").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"original");
         assert_eq!(copy().err().unwrap().code, "FILE_CHANGED");
-        let latest = details(root, "001").unwrap();
+        let latest = details(root, id).unwrap();
         let retry = Operation::Fork {
             revision: latest.revision.clone(),
             source: latest.find("print.3mf").unwrap().clone(),
             target: "working/test.3mf".into(),
             after: After::Copy,
         }
-        .execute(root, "001", false);
+        .execute(root, id, false);
         assert_eq!(retry.err().unwrap().code, "TARGET_EXISTS");
         assert_eq!(fs::read(&target).unwrap(), b"edited");
     }

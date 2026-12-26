@@ -1,5 +1,5 @@
 //! The index is an expendable snapshot. Authoritative names, tags and fork
-//! relationships always come from files on disk. Keep the original Go schema.
+//! relationships always come from files on disk. Rebuild it when the model layout changes.
 #[cfg(windows)]
 use crate::platform::fs::{file_info, is_reparse_point, open_root};
 use crate::{AppError, FileEntry, Library, Result};
@@ -217,8 +217,8 @@ fn build(path: &Path, lib: &Library, digest: &str) -> Result<()> {
     let tx = db.transaction()?;
     tx.execute_batch(
         "
-        CREATE TABLE models(dir TEXT PRIMARY KEY, number TEXT, name TEXT, data BLOB);
-        CREATE INDEX model_number ON models(number);
+        CREATE TABLE models(dir TEXT PRIMARY KEY, id TEXT, name TEXT, data BLOB);
+        CREATE INDEX model_id ON models(id);
         CREATE TABLE files(dir TEXT, path TEXT, data BLOB, PRIMARY KEY(dir,path));
         CREATE TABLE snapshot(digest TEXT);",
     )?;
@@ -231,7 +231,7 @@ fn build(path: &Path, lib: &Library, digest: &str) -> Result<()> {
             record.files.clear();
             model_row.execute(params![
                 model.dir,
-                model.number,
+                model.id,
                 model.name,
                 serde_json::to_vec(&record)?
             ])?;
@@ -269,8 +269,13 @@ mod tests {
     fn attachments_are_indexed_without_entering_the_project_cache() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let dir = root.join("002.Sample/assets");
+        let dir = root.join("Sample/assets");
         fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            root.join("Sample/model.yaml"),
+            "id: 935bb062-4b5e-4527-b12d-60ea3ddc8b44\n",
+        )
+        .unwrap();
         let manual = dir.join("guide.pdf");
         fs::write(&manual, b"v1").unwrap();
         let path = root.canonicalize().unwrap().join(DIR).join(DB);
@@ -278,7 +283,7 @@ mod tests {
             let db = open_snapshot(&path).unwrap();
             db.query_row(
                 "SELECT data FROM files WHERE dir = ? AND path = ?",
-                ["002.Sample", "assets/guide.pdf"],
+                ["Sample", "assets/guide.pdf"],
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .map(|data| serde_json::from_slice::<FileEntry>(&data).unwrap())
@@ -309,7 +314,7 @@ mod tests {
             models: vec![model],
             ..Default::default()
         };
-        let legacy = r#"[{"id":"","number":"","dir":"","name":"A\u0026B\u003c中文\u003e\u2028\u2029","url":"","author":"","category":"","tags":[],"favorite":false,"notes":"","cover":"","preferred":"","files":[],"revision":""}]"#;
+        let legacy = r#"[{"id":"","dir":"","name":"A\u0026B\u003c中文\u003e\u2028\u2029","url":"","author":"","category":"","tags":[],"favorite":false,"notes":"","cover":"","preferred":"","files":[],"revision":""}]"#;
         assert_eq!(
             snapshot_digest(&lib).unwrap(),
             format!("{:x}", Sha256::digest(legacy))

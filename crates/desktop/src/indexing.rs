@@ -18,7 +18,8 @@ fn same_target(before: &Model, after: &Model) -> bool {
     }
     !after.read_only
         && before.dir == after.dir
-        && before.number == after.number
+        && !before.id.is_empty()
+        && before.id == after.id
         && before.revision == after.revision
         && before
             .files
@@ -124,10 +125,12 @@ impl Gallery {
                         let valid = request.target.as_ref().is_none_or(|before| {
                             v.in_detail
                                 && request.file == v.file
-                                && v.selected
-                                    .is_some_and(|i| v.library.models[i].dir == before.dir)
+                                && v.selected.is_some_and(|i| {
+                                    v.library.models[i].id == before.id
+                                        && v.library.models[i].dir == before.dir
+                                })
                                 && library
-                                    .find(&before.number)
+                                    .find(&before.id)
                                     .is_ok_and(|after| same_target(before, after))
                         });
                         if valid {
@@ -168,8 +171,8 @@ mod tests {
     #[test]
     fn never_retarget_an_edit_when_a_scan_changes_the_selection() {
         let mut before = Model {
-            number: "001".into(),
-            dir: "001.Vase".into(),
+            id: "ad402631-f064-45b1-9059-46dfac900101".into(),
+            dir: "Vase".into(),
             ..Default::default()
         };
         for path in ["working/A/One.3mf", "working/B/One.3mf"] {
@@ -180,6 +183,9 @@ mod tests {
         }
         assert!(same_target(&before, &before));
         let mut after = before.clone();
+        after.id = "65c5b958-7de7-4754-8b9d-fbb7a8892301".into();
+        assert!(!same_target(&before, &after));
+        after = before.clone();
         after.files.reverse();
         assert!(!same_target(&before, &after));
         after.files.reverse();

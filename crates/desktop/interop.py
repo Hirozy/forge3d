@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from itertools import count
 import json
 import subprocess
+from uuid import UUID
 
 
 @contextmanager
@@ -39,7 +40,7 @@ def session(binary, root, env):
         ))
         exchange("notifications/initialized", {})
         tools = {t["name"]: t["inputSchema"] for t in exchange("tools/list", {})["tools"]}
-        assert set(tools["set_file_notes"]["required"]) == {"number", "path", "notes", "revision"}
+        assert set(tools["set_file_notes"]["required"]) == {"id", "path", "notes", "revision"}
         yield call
     finally:
         process.stdin.close()
@@ -58,16 +59,23 @@ def note(model, path):
 @contextmanager
 def check_notes(binary, root, env):
     original = "originals/Spiral Vase.3mf"
-    source = root / "001.Spiral Vase" / original
+    source = root / "Spiral Vase · 螺旋花瓶" / original
     data = source.read_bytes()
     first, second = "working/Variant.3mf", "working/Smoke.3mf"
     with session(binary, root, env) as call:
-        initial = call("get_model", number="001")
+        models = call("search_models", query="螺旋花瓶")["models"]
+        matches = [m for m in models if m["dir"] == "Spiral Vase · 螺旋花瓶"]
+        assert len(matches) == 1
+        model_id = matches[0]["id"]
+        assert UUID(model_id).version == 5
+        initial = call("get_model", id=model_id)
+        assert initial["id"] == model_id and "number" not in initial
+        assert initial["dir"] == initial["name"] == matches[0]["dir"]
         model_notes = initial["notes"]
         seed = note(initial, first)
-        empty = call("set_file_notes", number="001", path=first, revision=initial["revision"], notes="")
+        empty = call("set_file_notes", id=model_id, path=first, revision=initial["revision"], notes="")
         assert not note(empty, first)
-        restored = call("set_file_notes", number="001", path=first, revision=empty["revision"], notes=seed)
+        restored = call("set_file_notes", id=model_id, path=first, revision=empty["revision"], notes=seed)
         assert note(restored, first) == seed and restored["notes"] == model_notes
         assert not (root / ".forge3d").exists()
         print("PASS unindexed MCP file notes and model isolation")
@@ -75,16 +83,20 @@ def check_notes(binary, root, env):
     yield
 
     with session(binary, root, env) as call:
-        current = call("get_model", number="001")
+        current = call("get_model", id=model_id)
+        assert current["dir"] == initial["dir"] and current["id"] == model_id
+        imported = call("search_models", query="GPUI Import")["models"]
+        assert len(imported) == 1 and imported[0]["dir"] == "GPUI Import"
+        assert UUID(imported[0]["id"]) != UUID(model_id) and "number" not in imported[0]
         assert current["notes"] == model_notes
         assert note(current, first) == "外壁加厚\n测试" and note(current, second) == "新版"
-        call("set_file_notes", "METADATA_CONFLICT", number="001", path=first,
+        call("set_file_notes", "METADATA_CONFLICT", id=model_id, path=first,
              revision=restored["revision"], notes="stale")
-        call("set_file_notes", "INVALID_PATH", number="001", path=original,
+        call("set_file_notes", "INVALID_PATH", id=model_id, path=original,
              revision=current["revision"], notes="original")
-        updated = call("update_model", number="001", revision=current["revision"], notes="model only")
+        updated = call("update_model", id=model_id, revision=current["revision"], notes="model only")
         assert note(updated, first) == note(current, first) and note(updated, second) == "新版"
-        cleared = call("set_file_notes", number="001", path=second, revision=updated["revision"], notes="")
+        cleared = call("set_file_notes", id=model_id, path=second, revision=updated["revision"], notes="")
         assert cleared["notes"] == "model only" and not note(cleared, second)
         assert note(cleared, first) == note(current, first) and source.read_bytes() == data
         print("PASS MCP → GPUI → MCP, stale revisions, isolated clears and original protection")

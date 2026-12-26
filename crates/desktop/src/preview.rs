@@ -83,6 +83,8 @@ fn decode(root: &Path, model: &Model, f: &FileEntry, src: Source) -> Option<Prev
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Key {
+    id: String,
+    revision: String,
     dir: String,
     path: String,
     modified: String,
@@ -153,6 +155,8 @@ impl Cache {
         cx: &mut Context<Gallery>,
     ) -> Thumbnail {
         let key = Key {
+            id: model.id.clone(),
+            revision: model.revision.clone(),
             dir: model.dir.clone(),
             path: f.path.clone(),
             modified: f.modified.clone(),

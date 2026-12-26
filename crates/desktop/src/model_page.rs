@@ -126,6 +126,15 @@ impl Gallery {
                 .is_some_and(|j| m.files[j].project() && m.files[j].author == m.author);
         stack()
             .gap_2()
+            .when(m.dir != m.name, |e| {
+                e.child(
+                    row()
+                        .gap_2()
+                        .text_color(p.muted)
+                        .child(icon("folder-open", 14.))
+                        .child(p.muted().flex_1().child(m.dir.clone())),
+                )
+            })
             .when(!project_author && !m.author.is_empty(), |e| {
                 e.child(
                     row()
@@ -251,6 +260,7 @@ impl Gallery {
     fn working_row(&self, i: usize, j: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let m = &self.library.models[i];
         let f = &m.files[j];
+        let id = m.id.clone();
         let dir = m.dir.clone();
         let path = f.path.clone();
         let label = if !self.library.indexed || m.read_only {
@@ -277,6 +287,7 @@ impl Gallery {
                             || v.selected != Some(i)
                             || v.saving
                             || v.modal_open()
+                            || v.library.models[i].id != id
                             || v.library.models[i].dir != dir
                         {
                             return;
@@ -470,7 +481,7 @@ impl Gallery {
                     .h(px(72.))
                     .flex_shrink_0()
                     .gap_2()
-                    .child(p.muted().truncate().child(format!("#{}", m.number)))
+                    .child(p.muted().child(self.t("预览", "Preview")))
                     .when(m.favorite, |e| {
                         e.child(row().text_color(rgb(0xd89217)).child(icon("star", 15.)))
                     })
@@ -544,7 +555,6 @@ impl Gallery {
                     .child(self.t("返回模型库", "Back to library"))
                     .on_click(cx.listener(|v, _, window, cx| v.back_to_gallery(window, cx))),
             )
-            .child(p.muted().child(format!("#{}", m.number)))
             .child(
                 div()
                     .flex_1()

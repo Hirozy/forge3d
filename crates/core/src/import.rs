@@ -1,12 +1,12 @@
 use crate::actions::{Document, check_url, refresh_model};
 use crate::lock::{copy_checked, lock_directory, publish_new};
 use crate::metadata::{child_dir, open_dir, open_relative, yaml_revision};
-use crate::platform::fs::{Directory, valid_component};
-use crate::scan::scan;
-use crate::{AppError, Library, Model, Result};
+use crate::platform::fs::{Directory, valid_component, valid_windows_name};
+use crate::{AppError, Model, Result};
 use std::fs;
 use std::io::Seek;
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 use zip::ZipArchive;
 
 fn import_source(dir: &Directory, path: &Path) -> Result<()> {
@@ -65,34 +65,52 @@ pub(crate) fn validate_original(file: &mut fs::File, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn next_number(lib: &Library) -> Result<String> {
-    let mut highest = 0u64;
-    for m in &lib.models {
-        let prefix = m.dir.split_once('.').map_or("", |(prefix, _)| prefix);
-        for n in [prefix, &m.number] {
-            let value = n.parse::<u64>().map_err(|_| {
-                AppError::new(
-                    "INVALID_METADATA",
-                    format!("Could not assign a model number. Check {}.", m.dir),
-                    format!("无法分配编号，请检查 {}", m.dir),
-                )
-            })?;
-            highest = highest.max(value);
-        }
+// Treat the title as text, never as a relative or absolute path. Apply the
+// same rules on both platforms so a library can move between them.
+fn folder_base(name: &str) -> String {
+    let mut base: String = name
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' => '／',
+            '\\' => '＼',
+            ':' => '：',
+            '*' => '＊',
+            '?' => '？',
+            '"' => '＂',
+            '<' => '＜',
+            '>' => '＞',
+            '|' => '｜',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    base.truncate(base.floor_char_boundary(255));
+    base.truncate(base.trim_end_matches(['.', ' ']).len());
+    // Keep dotfiles and editor backups out of the gallery, and avoid Windows
+    // device names such as CON and LPT1 even when followed by an extension.
+    if base.starts_with(['.', '~']) || !valid_windows_name(&base) {
+        base.insert(0, '_');
     }
-    let next = highest.checked_add(1).ok_or_else(|| {
-        AppError::new(
-            "INVALID_METADATA",
-            "No model number available.",
-            "模型编号已耗尽",
-        )
-    })?;
-    Ok(format!("{next:03}"))
+    base
+}
+
+fn folder_name(base: &str, ordinal: usize) -> String {
+    let suffix = if ordinal == 1 {
+        String::new()
+    } else {
+        format!(" ({ordinal})")
+    };
+    // Leave room for the collision suffix without splitting a UTF-8 character.
+    let end = base.floor_char_boundary(255 - suffix.len());
+    let stem = base[..end].trim_end_matches(['.', ' ']);
+    format!("{stem}{suffix}")
 }
 
 pub fn import_model(root: &Path, name: &str, link: &str, paths: &[PathBuf]) -> Result<Model> {
     let name = name.trim();
-    if !valid_component(name) || paths.is_empty() {
+    let base = folder_base(name);
+    if !valid_component(&base) || paths.is_empty() {
         return Err(AppError::new(
             "INVALID_ARGUMENT",
             "Enter a valid model name and select at least one original 3MF file.",
@@ -114,10 +132,9 @@ pub fn import_model(root: &Path, name: &str, link: &str, paths: &[PathBuf]) -> R
     }
     drop(originals);
     let lock = lock_directory(library)?;
-    let number = next_number(&scan(root, false)?)?;
     let m = Model {
-        dir: format!("{number}.{name}"),
-        number,
+        dir: base.clone(),
+        id: Uuid::new_v4().to_string(),
         revision: yaml_revision(None),
         ..Default::default()
     };
@@ -133,10 +150,22 @@ pub fn import_model(root: &Path, name: &str, link: &str, paths: &[PathBuf]) -> R
         .file_name()
         .and_then(|n| n.to_str())
         .expect("ASCII temporary name");
-    publish_new(&lock, staging_name, &m.dir)?;
+    // Leave workspace names available for inventory and agent setup. Retry
+    // only a collision reported by the exclusive rename, never replace a path.
+    let reserved = ["Filaments", "filaments.yaml", "AGENTS.md", "CLAUDE.md"]
+        .iter()
+        .any(|entry| base.eq_ignore_ascii_case(entry));
+    let mut suffix = if reserved { 2 } else { 1 };
+    loop {
+        let folder = folder_name(&base, suffix);
+        match publish_new(&lock, staging_name, &folder) {
+            Err(err) if err.code == "TARGET_EXISTS" => suffix += 1,
+            result => break result?,
+        }
+    }
     // After the rename, the old name is no longer ours to remove.
     let _ = stage.keep();
-    refresh_model(root, &m.number)
+    refresh_model(root, &m.id)
 }
 
 #[cfg(test)]
@@ -154,17 +183,22 @@ mod tests {
         let root = tmp.path();
         let link = "https://example.org/source?q=one+two#profileId-3";
         let imported = import_model(root, "自定名称", link, &[dir.join(ORIGINAL)]).unwrap();
+        assert_eq!(imported.dir, "自定名称");
+        assert!(Uuid::parse_str(&imported.id).is_ok());
         let yaml = root.join(&imported.dir).join("model.yaml");
         let extra = "# 保留备注\nfavorite: true\ncustom: [one, two]\n";
         let raw = fs::read_to_string(&yaml).unwrap();
+        let fields: serde_yaml::Mapping = serde_yaml::from_str(&raw).unwrap();
+        assert_eq!(fields["id"], imported.id);
+        assert!(!fields.contains_key("number"));
         fs::write(&yaml, format!("{raw}{extra}")).unwrap();
-        let m = details(root, &imported.number).unwrap();
+        let m = details(root, &imported.id).unwrap();
         assert_eq!(m.url, link);
         let cover = format!("originals/{ORIGINAL}");
         let tags = vec!["影视道具".to_owned(), "PLA".to_owned()];
         let updated = update(
             root,
-            &imported.number,
+            &imported.id,
             Patch {
                 revision: m.revision,
                 url: Some("".into()),
@@ -184,7 +218,7 @@ mod tests {
         fs::write(&yaml, invalid).unwrap();
         let err = update(
             root,
-            &imported.number,
+            &imported.id,
             Patch {
                 revision: yaml_revision(Some(invalid.as_bytes())),
                 favorite: Some(false),
@@ -192,7 +226,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(err.code, "METADATA_CONFLICT");
+        assert_eq!(err.code, "NOT_FOUND");
         assert_eq!(fs::read_to_string(yaml).unwrap(), invalid);
     }
 
@@ -205,7 +239,7 @@ mod tests {
         let err = import_model(root, "测试", "", &[path.clone(), path.clone()]).unwrap_err();
         assert_eq!(err.code, "TARGET_EXISTS");
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
-        std::thread::scope(|s| {
+        let mut models = std::thread::scope(|s| {
             let jobs = [0, 1].map(|_| {
                 s.spawn(|| {
                     import_model(
@@ -216,13 +250,14 @@ mod tests {
                     )
                 })
             });
-            for job in jobs {
-                job.join().unwrap().unwrap();
-            }
+            jobs.map(|job| job.join().unwrap().unwrap())
         });
-        for number in ["035", "036"] {
-            let m = details(root, number).unwrap();
-            assert_eq!(m.dir, format!("{number}.测试"));
+        models.sort_by(|a, b| a.dir.cmp(&b.dir));
+        assert_ne!(models[0].id, models[1].id);
+        for (imported, folder) in models.into_iter().zip(["测试", "测试 (2)"]) {
+            assert_eq!(imported.dir, folder);
+            let m = details(root, &imported.id).unwrap();
+            assert_eq!(m.dir, folder);
             assert_eq!(m.name, "测试");
             assert_eq!(m.files.len(), 1);
             assert_eq!(m.files[0].path, format!("originals/{ORIGINAL}"));
@@ -238,6 +273,68 @@ mod tests {
     }
 
     #[test]
+    fn name_collisions_never_change_display_names_or_overwrite_workspace_entries() {
+        let (tmp, dir) = fixture();
+        let root = tmp.path();
+        let files = [dir.join(ORIGINAL)];
+        fs::write(root.join("Vase.v2"), b"keep").unwrap();
+        fs::create_dir(root.join("Vase.v2 (2)")).unwrap();
+        for (name, folder) in [
+            ("Vase.v2", "Vase.v2 (3)"),
+            ("fILAMENTS", "fILAMENTS (2)"),
+            ("2025.Vase", "2025.Vase"),
+            ("汽车举升机 – 比例 1:64", "汽车举升机 – 比例 1：64"),
+            ("汽车举升机 – 比例 1：64", "汽车举升机 – 比例 1：64 (2)"),
+        ] {
+            let imported = import_model(root, name, "", &files).unwrap();
+            assert_eq!(imported.name, name);
+            assert_eq!(imported.dir, folder);
+            assert!(Uuid::parse_str(&imported.id).is_ok());
+        }
+        assert_eq!(fs::read(root.join("Vase.v2")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(root.join("Vase.v2 (2)")).unwrap().count(), 0);
+        assert!(!root.join("Filaments").exists());
+    }
+
+    #[test]
+    fn titles_are_mapped_to_one_portable_directory_without_changing_metadata() {
+        let (tmp, dir) = fixture();
+        let files = [dir.join(ORIGINAL)];
+        for (title, folder) in [
+            (r#"A/B\C: 3" <D>|*?"#, "A／B＼C： 3＂ ＜D＞｜＊？"),
+            ("A／B＼C： 3＂ ＜D＞｜＊？", "A／B＼C： 3＂ ＜D＞｜＊？ (2)"),
+            ("../escape", "_..／escape"),
+            (r"D:\dir", "D：＼dir"),
+            (".hidden", "_.hidden"),
+            ("~draft", "_~draft"),
+            ("LPT1.stl", "_LPT1.stl"),
+            ("con", "_con"),
+            ("Vase. .", "Vase"),
+            ("A\tB", "A_B"),
+        ] {
+            let imported = import_model(tmp.path(), title, "", &files).unwrap();
+            assert_eq!(imported.name, title);
+            assert_eq!(imported.dir, folder);
+            assert!(valid_component(folder) && valid_windows_name(folder));
+            assert!(tmp.path().join(folder).join("model.yaml").is_file());
+        }
+    }
+
+    #[test]
+    fn long_names_leave_space_for_collision_suffixes() {
+        let base = folder_base(&"模型🚀".repeat(90));
+        assert_eq!(folder_base(&format!("CON{}x", " ".repeat(255))), "_CON");
+        for n in [1, 2, 1234] {
+            let folder = folder_name(&base, n);
+            assert!(folder.len() <= 255);
+            assert!(valid_component(&folder) && valid_windows_name(&folder));
+            if n > 1 {
+                assert!(folder.ends_with(&format!(" ({n})")));
+            }
+        }
+    }
+
+    #[test]
     fn import_rejects_links_and_invalid_names() {
         let (tmp, dir) = fixture();
         let source = dir.join(ORIGINAL);
@@ -249,7 +346,7 @@ mod tests {
                 .code,
             "INVALID_PATH"
         );
-        for name in ["../escape", "part/sub", r"folder\name", ".hidden"] {
+        for name in ["", "   ", ".", "..", " . . . "] {
             let err =
                 import_model(tmp.path(), name, "", std::slice::from_ref(&source)).unwrap_err();
             assert_eq!(err.code, "INVALID_ARGUMENT");

@@ -540,7 +540,7 @@ impl InventoryView {
         draft.removed.extend([1, 0]);
         draft
             .images
-            .push(self.root.join("001.Spiral Vase/assets/Detail.png"));
+            .push(self.root.join(crate::smoke::VASE).join("assets/Detail.png"));
         let Change::Edit(Target::Product(_), data, photos) = draft
             .request(self.stock.product(&self.selected), cx)
             .unwrap()

@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 from struct import pack
 from tempfile import mkdtemp
+from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from zlib import compress, crc32
 
@@ -118,7 +119,7 @@ def thumbnail(kind, color):
     )
 
 
-def project(path, name, kind, preview):
+def project(path, name, kind, preview, *, album=False):
     types = """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
@@ -135,7 +136,7 @@ def project(path, name, kind, preview):
 
         if preview:
             add("Metadata/thumbnail.png", preview)
-            if path.parent.parent.name == "001.Spiral Vase":
+            if album:
                 add("Auxiliaries/.thumbnails/thumbnail_middle.png", preview)
                 add("Auxiliaries/Model Pictures/01.png", thumbnail(kind, COLORS[1]))
                 add("Auxiliaries/Model Pictures/02.png", thumbnail(kind, COLORS[4]))
@@ -166,13 +167,13 @@ def main():
         series, kind = divmod(n - 1, len(SHAPES))
         title, zh, category, _ = SHAPES[kind]
         name = f"{title} · {zh}" + (f" {series+1:02}" if series else "")
-        model = root / f"{n:03}.{title}"
+        model = root / name
         (model / "originals").mkdir(parents=True)
         original = f"originals/{title}.3mf"
         preview = thumbnail(kind, COLORS[(kind + series) % len(COLORS)]) if n % 23 else None
-        project(model / original, name, kind, preview)
+        project(model / original, name, kind, preview, album=n == 1)
         metadata = f"""schema_version: 1
-number: '{n:03}'
+id: "{uuid5(NAMESPACE_URL, f'forge3d:fixture/{n}')}"
 name: {name}
 category: {category}
 favorite: {str(n % 4 == 1).lower()}

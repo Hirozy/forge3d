@@ -443,12 +443,9 @@ pub(crate) fn seed_smoke(root: &std::path::Path) {
         ("PLA", "Orange", "013", 2, 15.50),
     ] {
         let paths = if code == "001" {
-            [
-                "001.Spiral Vase/assets/Detail.png",
-                "006.Ripple Bowl/assets/Detail.png",
-            ]
-            .map(|s| root.join(s))
-            .to_vec()
+            [crate::smoke::VASE, "Ripple Bowl · 波纹碗"]
+                .map(|name| root.join(name).join("assets/Detail.png"))
+                .to_vec()
         } else {
             Vec::new()
         };

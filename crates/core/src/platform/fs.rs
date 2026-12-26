@@ -45,8 +45,7 @@ pub fn valid_component(name: &str) -> bool {
 
 // Win32 treats device names as special even before a file extension. Also
 // reject alternate data streams, wildcards and names Win32 would silently trim.
-#[cfg(any(windows, test))]
-fn valid_windows_name(name: &str) -> bool {
+pub(crate) fn valid_windows_name(name: &str) -> bool {
     if name.ends_with([' ', '.'])
         || name.contains(['<', '>', ':', '"', '|', '?', '*'])
         || name.chars().any(|c| c < ' ')

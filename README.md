@@ -2,22 +2,24 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Forge3D manages a local library of 3MF models on macOS and Windows. Find a model by cover, name, or number, reveal it in Finder or File Explorer, and edit working copies in Bambu Studio or OrcaSlicer. Use **Fork** to keep the current version and start an independent copy.
+Forge3D manages a local library of 3MF models on macOS and Windows. Find a model by cover or name, reveal it in Finder or File Explorer, and edit working copies in Bambu Studio or OrcaSlicer. Use **Fork** to keep the current version and start an independent copy.
 
 ## Install and run
 
 - **macOS** — Open the `.dmg` or extract the `.zip`, drag `Forge3D.app` into Applications and launch it from there.
 - **Windows** — Run the NSIS installer (`.exe`) and open Forge3D from the Start menu.
 
-If the app opens in Chinese, select **English** at the bottom of the sidebar. Select **Open library** and choose the folder directly containing your numbered model directories, or an empty folder to start a new library. Forge3D saves the selected path as `root` in the configuration file. Switching libraries leaves files in place.
+If the app opens in Chinese, select **English** at the bottom of the sidebar. Select **Open library** and choose the folder directly containing your model directories, or an empty folder to start a new library. Forge3D saves the selected path as `root` in the configuration file. Switching libraries leaves files in place.
 
 **An unindexed library opens in read-only preview mode.** Check the directory before selecting **Build index** in the sidebar. This creates `.forge3d/library.db` without moving originals or generating `model.yaml` files for every model. The gallery refreshes automatically while the window is active and no dialog or unsaved edits are pending. If you start an edit or import first, confirm **Build index and continue**. Forge3D checks the selection again and stops if the target changed.
 
 The same application can serve Codex and Claude Code over MCP without opening a window. Use the robot icon next to **Open library** to [set up agents](#set-up-codex-and-claude-code).
 
-### Upgrading from 0.2.x
+### Upgrading Forge3D
 
-Starting with 0.3.0, open the desktop app directly. Forge3D no longer starts a web server or exposes an HTTP API. Your configuration, models, filament inventory and SQLite index carry over. Language, layout and recent history saved in your browser do not transfer to the app. If an agent still points to an older executable, select **Force update Forge3D-managed sections** in **Set up agents** and review the paths before applying.
+**Breaking MCP change.** Tools that target a model now require its UUID string in `id`. Spool IDs and print plate numbers are unchanged. Update scripts to use the ID returned by [`search_models`](#edit-models-through-mcp). In **Set up agents**, select **Force update Forge3D-managed sections** to update the workspace guide. Review the paths before applying. Restart the Forge3D MCP server and refresh the client's tool list.
+
+If you're upgrading from 0.2.x, open the desktop app directly. Forge3D no longer starts a web server or exposes an HTTP API. Your configuration and filament inventory carry over. Check the [model metadata requirements](#library-layout-and-backups) before editing existing models. Language, layout and recent history saved in your browser do not transfer to the app.
 
 ### Library and slicer settings
 
@@ -81,7 +83,7 @@ The installer is `target/release/bundle/nsis/Forge3D_<version>_<arch>-setup.exe`
 
 The app starts in your system language when supported. Use the controls at the bottom of the sidebar to change the language or theme. Forge3D remembers those choices, the layout, sort order, last successful Fork action and window position and size.
 
-Search by name, number, author, category, tag or relative file path. You can combine a category, favorites, videos and file status. Filter for working copies, originals only or items that need review. Switch between standard thumbnails, large thumbnails and a list, and sort by number, name or last modification. **Recently opened** lists models successfully opened in a slicer from this desktop app, newest first, separately for each library.
+Search by name, UUID, author, category, tag or relative file path. You can combine a category, favorites, videos and file status. Filter for working copies, originals only or items that need review. Switch between standard thumbnails, large thumbnails and a list, and sort by name in either direction or by last modification. **Recently opened** lists models successfully opened in a slicer from this desktop app, newest first, separately for each library.
 
 Click a model for a read-only preview. Choose **View details**, double-click the card or press `Enter` to edit. **Back to library** or `Esc` returns to the same selection and scroll position. Save or discard any pending notes first.
 
@@ -89,7 +91,7 @@ With the gallery focused, use the arrow keys to move between models. On macOS, u
 
 ## Edit a working copy
 
-After building the index, select **Import model** or drop 3MF files into the gallery. Enter a model name and import one or more 3MF files for the same model (1 GiB total). Forge3D assigns the next number and copies the originals into the new model's `originals/` directory.
+After building the index, select **Import model** or drop 3MF files into the gallery. Enter a model name and import one or more 3MF files for the same model (1 GiB total). Forge3D creates a [model directory](#library-layout-and-backups) and copies the originals into its `originals/` folder.
 
 1. Open the model's detail page. Files are grouped into original models, working copies, videos, images, other projects and other attachments. Select a project to see its preview and actions. Check filenames carefully because projects with different settings can have identical previews.
 2. Select **Fork** on an original or a working copy and name the new file. Choose **Open in Bambu Studio**, **Open in OrcaSlicer**, the file manager, or **Create copy only**. Confirm with **Create copy**.
@@ -117,7 +119,7 @@ macOS requires `/usr/bin/trash`. On Windows the library must be on a local fixed
 
 When a designer publishes an update or a separate part, open the model's detail page and select **Originals** beside **Files**. Choose or drop one or more `.3mf` files, then select **Add originals**. Each file can be up to 1 GiB.
 
-Forge3D checks each file and copies it into the current model's `originals/` folder. The model number, metadata, preferred working copy and existing files stay unchanged. If a name is taken, enter a new name and submit again. Only failed files are retried. Use **Fork** to create an editable copy.
+Forge3D checks each file and copies it into the current model's `originals/` folder. The model's metadata, preferred working copy and existing files stay unchanged. If a name is taken, enter a new name and submit again. Only failed files are retried. Use **Fork** to create an editable copy.
 
 ## Attach a print video or other files
 
@@ -156,7 +158,11 @@ You can also ask an agent with image and local file access to manage stock. For 
 
 ## Library layout and backups
 
-Each model occupies a directory directly under the library root. Its name starts with at least three digits and a period, as in `034.Stormbreaker`. Keep leading zeros when referring to a model by number.
+Each import creates a folder under the library root using the display name. Forge3D converts path separators and characters such as `:` and `?` to their full-width equivalents in the folder name. It replaces control characters with underscores, trims trailing spaces and periods, and adds an underscore before Windows device names or names starting with `.` or `~`. Long folder names are shortened to fit 255 UTF-8 bytes.
+
+If the folder already exists or the workspace reserves that name, Forge3D adds ` (2)`, ` (3)` and so on. For example, two imports named `Car 1:64` create `Car 1：64/` and `Car 1：64 (2)/`. Both keep the same display name.
+
+Each model has a stable, unique UUID in the `id` field of `model.yaml`. Forge3D discovers existing models by looking for this file in each top-level directory. Directories without it are skipped. Directory names stay the same when you scan the library or edit the display name. Models with a missing, invalid or duplicate ID are read-only.
 
 | Location within a model directory | Purpose |
 | --- | --- |
@@ -169,14 +175,17 @@ Each model occupies a directory directly under the library root. Its name starts
 
 Use forward slashes for paths inside a model, such as `working/Color test.3mf`, in YAML and MCP on both platforms. Windows skips reparse points such as junctions and rejects reserved names and alternate data streams. The first Windows edit creates a hidden `.forge3d-write.lock` file at the library root. It can stay there after the program exits.
 
-Back up each model directory, including its `model.yaml`. Forge3D reads the model name and source URL from this file. If the name is missing, it uses the directory name without the numeric prefix. To regenerate the SQLite index, select **Rebuild index** at the bottom of the sidebar.
+Back up each model directory, including its `model.yaml`. Forge3D reads the model name and source URL from this file. If the name is missing, it uses the directory name. To regenerate the SQLite index, select **Rebuild index** at the bottom of the sidebar.
 
 Back up the entire `Filaments/` folder in the workspace. For both `~/Forge3D` and `~/Forge3D/Models`, this is `~/Forge3D/Filaments/`. Other libraries use `<library root>/Filaments/`. Forge3D creates a UUID v7 directory per product on first use. Its `filament.yaml` holds the product details and a list of spools with individual status, price and last weighing. Sample images live alongside it. Rebuilding the SQLite index leaves this folder intact.
 
 ```text
 Forge3D/
   Models/
-    034.Stormbreaker/
+    Stormbreaker/
+      model.yaml
+      originals/
+      working/
   Filaments/
     019bbb25-e800-7950-bc4c-cca6ac5712a2/
       filament.yaml
@@ -256,11 +265,13 @@ For `delete_filament`, pass `revision` and `id`. A numeric spool ID removes one 
 
 ### Edit models through MCP
 
-The `query` in `search_models` can include a relative file path such as `working/Variant.3mf`. You can combine it with `category` and `favorite`.
+Call `search_models` first. Its `query` can include a relative file path such as `working/Variant.3mf`. You can combine it with `category` and `favorite`.
+
+Pass the selected model's `models[].id` UUID string as `id` to `get_model`, `update_model`, `set_preferred_file`, `set_file_notes`, `fork_file`, `open_file` and `reveal_file`. If names repeat, check the returned `dir` and files to identify the right model.
 
 To update metadata, file notes, or the preferred file, include the `revision` returned by the model details request. If you receive `METADATA_CONFLICT`, reload the details and merge your changes.
 
-Call `get_model` and find the working file by its relative `path`. Its optional `files[].notes` field describes the changes to that copy. Call `set_file_notes` with `number`, `path`, `revision`, and `notes`. Pass `""` to clear the notes. The response contains the updated model and revision. The top-level `notes` field belongs to the whole model and is edited with `update_model`.
+Call `get_model` and find the working file by its relative `path`. Its optional `files[].notes` field describes the changes to that copy. Call `set_file_notes` with `id`, `path`, `revision`, and `notes`. Pass `""` to clear the notes. The response contains the updated model and revision. The top-level `notes` field belongs to the whole model and is edited with `update_model`.
 
 To open a working copy in OrcaSlicer, pass `"slicer": "orca"` to `open_file` or to `fork_file` with `"after": "open"`. The default is Bambu Studio (`"slicer": "bambu"`).
 

@@ -130,7 +130,6 @@ impl FileEntry {
 #[serde(default)]
 pub struct Model {
     pub id: String,
-    pub number: String,
     pub dir: String,
     pub name: String,
     pub url: String,
@@ -223,7 +222,8 @@ impl Model {
     /// Shared GPUI and MCP search. The caller lowercases the term once per query.
     pub fn matches_query(&self, term: &str) -> bool {
         term.is_empty()
-            || [&self.number, &self.name, &self.author, &self.category]
+            || self.id.eq_ignore_ascii_case(term)
+            || [&self.name, &self.author, &self.category]
                 .into_iter()
                 .chain(self.tags.iter())
                 .any(|s| s.to_lowercase().contains(term))
@@ -239,20 +239,29 @@ impl Model {
 impl Library {
     warning_methods!();
 
-    pub fn find(&self, number: &str) -> Result<&Model> {
-        let mut matches = self.models.iter().filter(|m| m.number == number);
+    pub fn find(&self, id: &str) -> Result<&Model> {
+        let id = crate::metadata::model_uuid(id)
+            .ok_or_else(|| {
+                AppError::new(
+                    "INVALID_ARGUMENT",
+                    "Use the model UUID from search_models.",
+                    "请使用模型的 UUID。",
+                )
+            })?
+            .to_string();
+        let mut matches = self.models.iter().filter(|m| m.id == id);
         let model = matches.next().ok_or_else(|| {
             AppError::new(
                 "NOT_FOUND",
-                format!("Model {number} was not found."),
-                format!("找不到模型 {number}"),
+                format!("Model {id} was not found."),
+                format!("找不到模型 {id}"),
             )
         })?;
         if matches.next().is_some() {
             return Err(AppError::new(
                 "AMBIGUOUS",
-                format!("Multiple models have the number {number}."),
-                format!("编号 {number} 存在冲突"),
+                format!("Multiple models have the UUID {id}."),
+                format!("模型 UUID {id} 存在冲突"),
             ));
         }
         Ok(model)
@@ -334,7 +343,7 @@ pub struct ForkRequest {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SearchInput {
-    /// Search by model number, name, author, category, tag or relative file path.
+    /// Search by model UUID, name, author, category, tag or relative file path.
     pub query: String,
     pub category: String,
     /// Only show favorites.

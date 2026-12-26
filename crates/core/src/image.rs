@@ -176,11 +176,7 @@ fn xml_header(input: impl Read) -> (String, String) {
 }
 
 fn open_model_file(root: &Path, m: &Model, f: &FileEntry) -> Result<File> {
-    if m.dir.contains('/')
-        || scan::model_name(&m.dir).is_none()
-        || f.group.is_empty()
-        || scan::file_group(&f.path) != f.group
-    {
+    if !scan::model_folder(&m.dir) || f.group.is_empty() || scan::file_group(&f.path) != f.group {
         return Err(AppError::new(
             "INVALID_PATH",
             "Invalid file path.",
@@ -188,10 +184,16 @@ fn open_model_file(root: &Path, m: &Model, f: &FileEntry) -> Result<File> {
         ));
     }
     m.find(&f.path)?;
-    Ok(metadata::open_relative(
-        root,
-        &format!("{}/{}", m.dir, f.path),
-    )?)
+    let dir = metadata::open_dir(root, &m.dir)?;
+    let yaml = metadata::read_metadata(&dir, "model.yaml", 1 << 20)?;
+    if yaml.is_none() || metadata::yaml_revision(yaml.as_deref()) != m.revision {
+        return Err(AppError::new(
+            "METADATA_CONFLICT",
+            "The model changed. Refresh before reopening this file.",
+            "模型已变化，请刷新后再打开文件。",
+        ));
+    }
+    Ok(metadata::open_below(dir, &f.path)?)
 }
 
 pub fn open_asset(root: &Path, m: &Model, f: &FileEntry) -> Result<File> {
