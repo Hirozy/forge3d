@@ -1,23 +1,28 @@
-.PHONY: build test smoke ui
+.PHONY: build desktop package test smoke ui
 
 CARGO ?= cargo
 CARGO_TARGET_DIR ?= target
 
-# Cargo builds and embeds the UI whenever the web sources change.
 build:
-	$(CARGO) build --release --locked --target-dir "$(CARGO_TARGET_DIR)"
+	$(CARGO) build --release --locked -p forge3d --target-dir "$(CARGO_TARGET_DIR)"
 	install -m 755 "$(CARGO_TARGET_DIR)/release/forge3d" ./forge3d
 
-test:
+desktop: ui/node_modules/.package-lock.json
+	node ui/desktop.mjs build
+
+package: ui/node_modules/.package-lock.json
+	node ui/desktop.mjs package
+
+test: ui/node_modules/.package-lock.json
 	$(CARGO) fmt --all -- --check
-	$(CARGO) test --locked
-	$(CARGO) clippy --locked --all-targets -- -D warnings
+	$(CARGO) test --workspace --locked
+	$(CARGO) clippy --workspace --locked --all-targets -- -D warnings
 
-smoke: build
-	node web/smoke.mjs
+smoke: ui/node_modules/.package-lock.json
+	node ui/desktop.mjs smoke
 
-web/node_modules/.package-lock.json: web/package-lock.json web/package.json
-	npm --prefix web ci --no-audit --no-fund
+ui/node_modules/.package-lock.json: ui/package-lock.json ui/package.json
+	npm --prefix ui ci --no-audit --no-fund
 
-ui: web/node_modules/.package-lock.json
-	npm --prefix web run build
+ui: ui/node_modules/.package-lock.json
+	npm --prefix ui run build

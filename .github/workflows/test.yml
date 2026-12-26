@@ -14,19 +14,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all -- --check
+      - name: Build standalone CLI without the desktop frontend
+        run: cargo build --locked --release -p forge3d
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: rustup component add rustfmt clippy
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - name: Prepare the standalone binary
-        shell: pwsh
-        run: |
-          $binary = if ($IsWindows) { 'forge3d.exe' } else { 'forge3d' }
-          Copy-Item "target/release/$binary" .
+      - run: npm --prefix ui ci --no-audit --no-fund
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo test --workspace --locked
       - run: npx --no-install playwright-core install chromium
-        working-directory: web
-      - run: node web/smoke.mjs
+        working-directory: ui
+      - run: node ui/desktop.mjs smoke
+      - run: node ui/desktop.mjs package
