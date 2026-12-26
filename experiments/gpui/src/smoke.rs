@@ -31,6 +31,27 @@ fn snapshot(root: &Path, window: &Window, mode: &str) {
         .unwrap();
 }
 
+fn click(window: &mut Window, cx: &mut App, position: Point<Pixels>, click_count: usize) {
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
 pub fn start(window: &Window, cx: &mut Context<Gallery>) {
     cx.spawn_in(window, async move |this, cx| {
         let original_bytes = this
@@ -40,12 +61,16 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
             .unwrap();
         let mut stage = 0;
         let mut prior_frame = None;
+        let mut gallery_offset = None;
         #[cfg(feature = "visual")]
         let mut visual_step = 0;
         for _tick in 0..400 {
             cx.background_executor()
                 .timer(Duration::from_millis(100))
                 .await;
+            // Mouse events hit the last drawn frame. A platform can throttle
+            // redraws after a resize or when another window covers the app.
+            cx.update(|window, cx| window.draw(cx).clear(cx)).unwrap();
             let done = this
                 .update_in(cx, |v, window, cx| {
                     if let Some(message) = &v.notice {
@@ -133,13 +158,41 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                                 return false;
                             }
                             println!("PASS virtual scroll across {} models", lib.models.len());
+                            gallery_offset = Some(v.scroll.0.borrow().base_handle.offset());
+                            window.defer(cx, |w, cx| {
+                                click(w, cx, point(px(265.), w.viewport_size().height - px(90.)), 1);
+                            });
+                        }
+                        4 => {
+                            assert!(!v.in_detail);
+                            assert!(v.selected.is_some_and(|i| i >= v.visible.len() - v.columns));
+                            window.defer(cx, |w, cx| {
+                                click(w, cx, point(px(265.), w.viewport_size().height - px(90.)), 2);
+                            });
+                        }
+                        5 => {
+                            assert!(v.in_detail, "double click opens details");
+                            window.defer(cx, |w, cx| click(w, cx, point(px(266.), px(36.)), 1));
+                        }
+                        6 => {
+                            assert!(!v.in_detail);
+                            assert_eq!(Some(v.scroll.0.borrow().base_handle.offset()), gallery_offset);
+                            window.defer(cx, |w, cx| {
+                                click(w, cx, point(w.viewport_size().width - px(70.), px(36.)), 1);
+                            });
+                        }
+                        7 => {
+                            assert!(v.in_detail, "View details opens the selected model");
+                            v.back_to_gallery(window, cx);
+                            println!("PASS click to preview, double click and View details, restore scroll");
+                            v.search.read(cx).focus_handle(cx).focus(window, cx);
                             window.defer(cx, |w, cx| {
                                 for ch in ["螺", "旋", "花", "瓶"] {
                                     w.dispatch_keystroke(Keystroke::parse(ch).unwrap(), cx);
                                 }
                             });
                         }
-                        4 => {
+                        8 => {
                             assert_eq!(v.search.read(cx).value().as_ref(), "螺旋花瓶");
                             assert!(
                                 v.visible.contains(&first)
@@ -147,13 +200,28 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                             );
                             v.refresh(true, window, cx);
                         }
-                        5 => {
+                        9 => {
                             assert!(lib.indexed);
+                            assert!(!v.in_detail && v.show_preview);
+                            let attachment = v.root.join(&m.dir).join(&m.files[video].path);
+                            v.drop_files(vec![attachment], window, cx);
+                            assert!(v.notice.take().is_some() && v.import_dialog.is_none());
                             v.select(Some(first), Some(working), window, cx);
                             v.notes.update(cx, |s, cx| s.set_value(NOTE, window, cx));
+                            v.save(window, cx);
+                            assert!(!v.saving, "hidden editor must not write from preview");
+                            v.select(Some(first), Some(working), window, cx);
+                            v.focus.focus(window, cx);
+                            window.defer(cx, |w, cx| {
+                                w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                            });
+                        }
+                        10 => {
+                            assert!(v.in_detail && v.file == Some(working));
+                            v.notes.update(cx, |s, cx| s.set_value(NOTE, window, cx));
                             assert!(v.dirty(cx));
-                            v.toggle_details(window, cx);
-                            assert!(v.show_details && v.dirty(cx));
+                            v.back_to_gallery(window, cx);
+                            assert!(v.in_detail && v.dirty(cx));
                             assert!(v.notice.take().is_some());
                             window.defer(cx, |w, cx| {
                                 let save = if cfg!(target_os = "macos") {
@@ -164,14 +232,22 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                                 w.dispatch_keystroke(Keystroke::parse(save).unwrap(), cx);
                             });
                         }
-                        6 => {
+                        11 => {
                             assert_eq!(m.files[working].notes, NOTE);
                             assert_ne!(m.notes, NOTE);
                             assert!(!v.dirty(cx));
+                            #[cfg(feature = "visual")]
+                            snapshot(&v.root, window, "detail-compact");
+                            v.back_to_gallery(window, cx);
+                            assert!(!v.in_detail && v.file == Some(working));
+                            assert_eq!(v.search.read(cx).value().as_ref(), "螺旋花瓶");
                             println!("PASS Chinese search and working file notes");
+                            println!(
+                                "PASS read-only preview, Enter, dirty guard and return to selection"
+                            );
                             v.select(Some(first), Some(video), window, cx);
                         }
-                        7..=9 => {
+                        12..=14 => {
                             let player = v.player.as_ref().unwrap();
                             let p = player.read(cx);
                             assert!(!p.failure, "decode failed");
@@ -181,10 +257,10 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                             if Some(frame.id) == prior_frame {
                                 return false;
                             }
-                            if stage == 8 && p.position < 0.08 {
+                            if stage == 13 && p.position < 0.08 {
                                 return false;
                             }
-                            if stage == 9 {
+                            if stage == 14 {
                                 assert!((p.position / p.duration - 0.74).abs() < 0.01);
                                 println!("PASS native H.264 playback and seek");
                                 v.select(Some(first), None, window, cx);
@@ -198,13 +274,13 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                             prior_frame = Some(frame.id);
                             player.update(cx, |p, cx| {
                                 p.toggle();
-                                if stage == 8 {
+                                if stage == 13 {
                                     p.seek(0.74);
                                 }
                                 cx.notify();
                             });
                         }
-                        10 => {
+                        15 => {
                             if !v.cache.loaded_photo("picture", 1) {
                                 return false;
                             }
@@ -217,32 +293,45 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                             }
                             v.step_photo(1, cx);
                         }
-                        11 => {
+                        16 => {
                             if !v.cache.loaded_photo("picture", 2) {
                                 return false;
                             }
                             v.step_photo(1, cx);
                         }
-                        12 => {
+                        17 => {
                             if !v.cache.loaded_photo("plate", 2) {
                                 return false;
                             }
                             v.step_photo(1, cx);
                         }
-                        13 => {
+                        18 => {
                             if !v.cache.loaded_photo("asset", 0) {
                                 return false;
                             }
                             v.dismiss(window, cx);
                             println!("PASS 3MF photos, plates and uploaded images");
+                            assert!(!v.in_detail);
+                            v.select(Some(first), Some(working), window, cx);
+                            v.open_detail(window, cx);
+                        }
+                        19 => {
+                            assert!(v.in_detail);
+                            #[cfg(feature = "visual")]
+                            {
+                                if !v.cache.ready() {
+                                    return false;
+                                }
+                                snapshot(&v.root, window, "detail");
+                            }
                             v.smoke_fork(window, cx);
                         }
-                        14 => {
+                        20 => {
                             #[cfg(feature = "visual")]
                             snapshot(&v.root, window, "fork");
                             v.smoke_submit_model(window, cx);
                         }
-                        15 => {
+                        21 => {
                             assert!(v.model_dialog.is_none());
                             assert_eq!(v.selected, Some(first));
                             let file = &m.files[v.file.unwrap()];
@@ -252,15 +341,25 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                                 fs::read(&original).unwrap(),
                                 fs::read(v.root.join(&m.dir).join(&file.path)).unwrap()
                             );
+                            assert!(v.in_detail);
                             println!("PASS fork and select independent working copy");
+                            window.defer(cx, |w, cx| {
+                                w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+                            });
+                        }
+                        22 => {
+                            assert!(!v.in_detail && v.show_preview);
+                            assert_eq!(v.selected, Some(first));
+                            assert_eq!(m.files[v.file.unwrap()].path, "working/Smoke.3mf");
+                            let original = v.root.join(&m.dir).join("originals/Spiral Vase.3mf");
                             v.drop_files(vec![original], window, cx);
                         }
-                        16 => {
+                        23 => {
                             #[cfg(feature = "visual")]
                             snapshot(&v.root, window, "import");
                             v.smoke_submit_import(window, cx);
                         }
-                        17 => {
+                        24 => {
                             assert!(v.import_dialog.is_none());
                             let imported = &lib.models[v.selected.unwrap()];
                             assert_eq!(imported.name, "GPUI Import");
@@ -273,13 +372,13 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                             println!("PASS import, select and preserve original");
                             v.agent_setup(false, false, window, cx);
                         }
-                        18 => {
+                        25 => {
                             #[cfg(feature = "visual")]
                             snapshot(&v.root, window, "agent");
                             assert!(!v.root.join(".mcp.json").exists());
                             v.agent_setup(false, true, window, cx);
                         }
-                        19 => {
+                        26 => {
                             assert!(v.root.join(".mcp.json").is_file());
                             assert!(v.root.join("AGENTS.md").is_file());
                             v.dismiss(window, cx);
@@ -287,14 +386,14 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                             inventory::seed_smoke(&v.root);
                             v.open_inventory(window, cx);
                         }
-                        20 => {
+                        27 => {
                             let inv = v.inventory.as_ref().expect("inventory");
                             if !inv.read(cx).smoke_ready() {
                                 return false;
                             }
                             inv.update(cx, |view, cx| view.smoke_detail(window, cx));
                         }
-                        21 => {
+                        28 => {
                             if !v.inventory.as_ref().unwrap().read(cx).smoke_ready() {
                                 return false;
                             }

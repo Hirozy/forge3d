@@ -97,7 +97,8 @@ impl Gallery {
             "asset" => f.path.rsplit('/').next().unwrap_or("").to_string(),
             _ => self.t("封面", "Cover").to_string(),
         };
-        let can_set = !full
+        let can_set = self.in_detail
+            && !full
             && self.library.indexed
             && !m.read_only
             && matches!(slide.kind, "cover" | "asset");
@@ -127,7 +128,7 @@ impl Gallery {
             .w_full()
             .min_h_0()
             .when(full, |e| e.flex_1())
-            .when(!full, |e| e.h(px(180.)))
+            .when(!full, |e| e.h(px(if self.in_detail { 276. } else { 204. })))
             .bg(p.canvas)
             .text_color(p.muted)
             .rounded_lg()

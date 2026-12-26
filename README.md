@@ -278,13 +278,14 @@ Use an isolated temporary library for write tests. To check external saves manua
 
 The macOS-first GPUI app also runs on Windows. It uses the Rust core and the same MCP tools as the default Tauri build. The separate Cargo workspace lives in `experiments/gpui/`. **Both apps edit the same library when given the same path.** Use a test library to try the prototype.
 
-- In the sidebar, build the index to enable edits. Use **Import model** or drop 3MF files into the window. You can import a new model or append originals to the selected model.
-- In the details panel, edit metadata, toggle favorites, attach files, or select a project and choose **Fork**. Open working copies in Bambu Studio or OrcaSlicer, set a preferred file, save notes or move a copy to the system trash.
+- Click a model once to preview its files, images, videos and notes in the read-only right panel. Choose **View details**, double-click the model or press `Enter` to open its detail page. **Back to library** or `Esc` returns to the same selection and scroll position. Save or discard any pending notes first.
+- Build the index in the sidebar to enable edits. Use **Import model** or drop 3MF files into the gallery to create a model. Open a model's detail page to edit its information, toggle favorites, set the cover, append originals or attach files.
+- On the detail page, select a project and choose **Fork**. Open working copies in Bambu Studio or OrcaSlicer, set a preferred file, save notes or move a copy to the system trash.
 - Click the preview to browse embedded images, print plates and attached photos. Use the thumbnail strip or arrow keys, then press `Esc` to return. Video preview currently supports non-fragmented H.264 MP4 without audio.
 - **Filaments** groups spools by product. Manage shared photos and specifications, restock, record weights and edit individual spools.
 - The robot icon beside **Open library** previews agent setup before writing files. Setup uses the absolute path to the GPUI executable. Repeat setup with **Force update** after moving the app. Choosing another library saves the default path shared by both apps.
 
-The gallery follows the system appearance. Use the controls at the bottom of the sidebar to change the theme or language. With the gallery focused, use the arrow keys to move between models. On macOS, use `⌘F` to search, `⌘S` to save notes, `⌘B` to toggle the sidebar and `⌘I` to toggle details. On Windows, use `Ctrl` in place of `⌘`.
+The gallery follows the system appearance. Use the controls at the bottom of the sidebar to change the theme or language. With the gallery focused, use the arrow keys to move between models. On macOS, use `⌘F` to search, `⌘S` to save notes on the detail page, `⌘B` to toggle the sidebar and `⌘I` to toggle the preview panel. On Windows, use `Ctrl` in place of `⌘`.
 
 On **macOS**, install Xcode with the Metal toolchain. Run these commands from the project root.
 

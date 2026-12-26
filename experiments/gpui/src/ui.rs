@@ -1,13 +1,9 @@
 use super::*;
-use gpui_kit::component::{
-    Icon,
-    input::{Input, Textarea},
-    tooltip::Tooltip,
-};
+use gpui_kit::component::{Icon, input::Input, tooltip::Tooltip};
 use std::collections::BTreeMap;
 
 const SIDE: f32 = 204.;
-const PANEL: f32 = 358.;
+pub(crate) const PANEL: f32 = 358.;
 pub(crate) const BRAND: u32 = 0x3767db;
 
 #[derive(Clone, Copy)]
@@ -173,6 +169,7 @@ impl Gallery {
                     return;
                 }
                 view.inventory = None;
+                view.in_detail = false;
                 view.focus.focus(window, cx);
                 view.filter = filter.clone();
                 view.refilter(window, cx);
@@ -526,12 +523,12 @@ impl Gallery {
             .when(self.selected.is_some(), |el| {
                 el.child(
                     p.tool(
-                        "details",
+                        "preview",
                         "panel-right",
-                        self.t("切换详情", "Toggle details"),
-                        self.show_details,
+                        self.t("切换预览栏", "Toggle preview"),
+                        self.show_preview,
                     )
-                    .on_click(cx.listener(|v, _, w, cx| v.toggle_details(w, cx))),
+                    .on_click(cx.listener(|v, _, w, cx| v.toggle_preview(w, cx))),
                 )
             })
     }
@@ -571,11 +568,13 @@ impl Gallery {
                 let title = m.name.clone();
                 move |window, cx| Tooltip::new(title.clone()).build(window, cx)
             })
-            .on_click(cx.listener(move |v, _, w, cx| {
+            .on_click(cx.listener(move |v, event: &ClickEvent, w, cx| {
                 if v.can_leave(cx) {
                     v.focus.focus(w, cx);
-                    v.show_details = true;
                     v.select(Some(i), None, w, cx);
+                    if event.click_count() == 2 {
+                        v.open_detail(w, cx);
+                    }
                 }
             }))
             .child(
@@ -660,252 +659,6 @@ impl Gallery {
         .size_full()
         .track_scroll(&self.scroll)
     }
-
-    fn inspector(&mut self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = Palette::new(cx);
-        let album = if self.player.is_none() {
-            Some(self.album(i, false, cx))
-        } else {
-            None
-        };
-        let m = &self.library.models[i];
-        let zh = self.zh;
-        let current = self.file.and_then(|j| m.files.get(j));
-        let working = current.is_some_and(|f| f.group == "working");
-        let dirty = self.dirty(cx);
-        let editable = self.library.indexed && !m.read_only;
-        let notes_title = if working {
-            self.t("工作文件备注", "Working file notes")
-        } else {
-            self.t("模型备注", "Model notes")
-        };
-        let file_rows = m
-            .files
-            .iter()
-            .enumerate()
-            .map(|(j, f)| {
-                let (symbol, kind) = match f.group.as_str() {
-                    "working" => ("file-pen", self.t("工作文件", "Working")),
-                    "original" => ("file-box", self.t("原件", "Original")),
-                    "image" => ("image", self.t("图片", "Image")),
-                    "video" => ("film", self.t("视频", "Video")),
-                    "asset" => ("paperclip", self.t("附件", "Asset")),
-                    _ => ("file", self.t("工程", "Project")),
-                };
-                let active = self.file == Some(j);
-                row()
-                    .id(("file", j))
-                    .w_full()
-                    .h(px(35.))
-                    .px_2()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .when(active, |el| el.bg(p.tint).text_color(p.accent))
-                    .when(!active, |el| el.hover(move |s| s.bg(p.canvas)))
-                    .child(icon(
-                        if m.preferred == f.path { "pin" } else { symbol },
-                        15.,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .child(f.path.rsplit('/').next().unwrap_or("").to_owned()),
-                    )
-                    .child(p.muted().child(kind))
-                    .tooltip({
-                        let path = f.path.clone();
-                        move |window, cx| Tooltip::new(path.clone()).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        if v.can_leave(cx) {
-                            v.focus.focus(w, cx);
-                            v.select(Some(i), Some(j), w, cx);
-                        }
-                    }))
-            })
-            .collect::<Vec<_>>();
-        stack()
-            .w(px(PANEL))
-            .h_full()
-            .flex_shrink_0()
-            .border_l_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .child(
-                stack()
-                    .id(("inspector", i))
-                    .p_5()
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(
-                        stack()
-                            .flex_shrink_0()
-                            .gap_3()
-                            .child(
-                                row()
-                                    .justify_between()
-                                    .gap_1()
-                                    .child(p.muted().truncate().child(format!("#{}", m.number)))
-                                    .when(self.file.is_some(), |el| {
-                                        el.child(
-                                            p.tool(
-                                                "back-cover",
-                                                "undo-2",
-                                                self.t("返回封面", "Show cover"),
-                                                false,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |v, _, w, cx| {
-                                                    if v.can_leave(cx) {
-                                                        v.select(Some(i), None, w, cx);
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                    })
-                                    .child(self.model_actions(i, cx)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(m.name.clone()),
-                            )
-                            .when_some(self.player.clone(), |el, player| {
-                                el.child(player).child(p.muted().child(if zh {
-                                    "视频预览 · 无声"
-                                } else {
-                                    "Video preview · muted"
-                                }))
-                            })
-                            .when_some(album, |el, album| el.child(album))
-                            .when(!m.author.is_empty(), |el| {
-                                el.child(p.muted().truncate().child(m.author.clone()))
-                            })
-                            .when(!m.warnings.is_empty(), |el| {
-                                el.child(p.muted().bg(p.warning).p_2().rounded_md().child(
-                                    if zh && !m.zh_warnings.is_empty() {
-                                        m.zh_warnings.join("\n")
-                                    } else {
-                                        m.warnings.join("\n")
-                                    },
-                                ))
-                            })
-                            .when(!m.tags.is_empty(), |el| {
-                                el.child(row().gap_1().flex_wrap().children(m.tags.iter().map(
-                                    |tag| {
-                                        p.muted()
-                                            .max_w_full()
-                                            .truncate()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_md()
-                                            .bg(p.canvas)
-                                            .child(tag.clone())
-                                    },
-                                )))
-                            })
-                            .child(p.line())
-                            .child(
-                                row()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(self.t("模型文件", "Files")),
-                                    )
-                                    .child(self.attachment_actions(i, cx)),
-                            )
-                            .child(stack().children(file_rows))
-                            .child(self.file_actions(i, cx))
-                            .when_some(current, |el, f| {
-                                let bytes = if f.size < 1_048_576 {
-                                    format!("{:.1} KiB", f.size as f64 / 1024.)
-                                } else {
-                                    format!("{:.1} MiB", f.size as f64 / 1_048_576.)
-                                };
-                                let warning = if zh && !f.zh_warning.is_empty() {
-                                    &f.zh_warning
-                                } else {
-                                    &f.warning
-                                };
-                                el.child(
-                                    p.muted()
-                                        .truncate()
-                                        .child(format!("{}  ·  {}", bytes, f.modified)),
-                                )
-                                .when(!warning.is_empty(), |e| {
-                                    e.child(
-                                        p.muted()
-                                            .p_2()
-                                            .rounded_md()
-                                            .bg(p.warning)
-                                            .child(warning.clone()),
-                                    )
-                                })
-                            })
-                            .when_some(self.file.filter(|&j| !m.files[j].project()), |e, j| {
-                                e.child(
-                                    p.button("save-as")
-                                        .child(icon("download", 15.))
-                                        .child(self.t("另存为…", "Save as…"))
-                                        .on_click(cx.listener(move |v, _, w, cx| {
-                                            v.export_asset(i, j, w, cx)
-                                        })),
-                                )
-                            })
-                            .child(p.line())
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(notes_title))
-                            .child(
-                                Textarea::new(&self.notes)
-                                    .h(px(94.))
-                                    .aria_label(notes_title)
-                                    .readonly(!editable || self.saving),
-                            )
-                            .when(!self.library.indexed, |el| {
-                                el.child(p.muted().child(self.t(
-                                    "当前只读，请先在侧边栏建立索引。",
-                                    "Build an index in the sidebar to enable editing.",
-                                )))
-                            })
-                            .when(m.read_only, |el| {
-                                el.child(p.muted().child(self.t("此模型只读", "Read-only model")))
-                            })
-                            .when(editable, |el| {
-                                el.child(
-                                    row()
-                                        .gap_2()
-                                        .justify_end()
-                                        .when(dirty, |el| {
-                                            el.child(
-                                                p.button("discard")
-                                                    .child(self.t("放弃修改", "Discard"))
-                                                    .on_click(cx.listener(|v, _, w, cx| {
-                                                        if v.saving {
-                                                            return;
-                                                        }
-                                                        v.notice = None;
-                                                        v.select(v.selected, v.file, w, cx);
-                                                        v.refresh(false, w, cx);
-                                                    })),
-                                            )
-                                        })
-                                        .child(
-                                            primary("save")
-                                                .when(!dirty || self.saving, |el| {
-                                                    el.opacity(0.45).cursor_default()
-                                                })
-                                                .child(self.t("保存备注", "Save notes"))
-                                                .on_click(cx.listener(|v, _, w, cx| v.save(w, cx))),
-                                        ),
-                                )
-                            }),
-                    ),
-            )
-    }
 }
 
 impl Gallery {
@@ -925,6 +678,7 @@ impl Gallery {
         }
         self.focus.focus(w, cx);
         self.notice = None;
+        self.in_detail = false;
         self.inventory =
             Some(cx.new(|cx| inventory::InventoryView::new(self.root.clone(), self.zh, w, cx)));
         cx.notify();
@@ -974,6 +728,10 @@ impl Gallery {
 
     fn modal_key(&mut self, key: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if !self.modal_open() {
+            if self.in_detail && key.keystroke.key == "escape" {
+                self.back_to_gallery(w, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         match key.keystroke.key.as_str() {
@@ -994,23 +752,24 @@ impl Render for Gallery {
             self.focus.focus(window, cx);
         }
         self.dialog_visible = modal;
-        let detail = self
+        let detail = self.selected.filter(|_| self.in_detail);
+        let preview = self
             .selected
-            .filter(|_| self.show_details && self.inventory.is_none());
+            .filter(|_| self.show_preview && !self.in_detail && self.inventory.is_none());
         let width = f32::from(window.viewport_size().width)
             - if self.show_sidebar { SIDE } else { 0. }
-            - if detail.is_some() { PANEL } else { 0. };
+            - if preview.is_some() { PANEL } else { 0. };
         let grid = Grid::new(width, self.expanded);
         self.cache.capacity = grid.columns
             * ((f32::from(window.viewport_size().height) / grid.height).ceil() as usize + 2)
             + 8;
-        if self.columns != grid.columns {
+        if self.inventory.is_none() && !self.in_detail && self.columns != grid.columns {
             let first = self.scroll.0.borrow().base_handle.logical_scroll_top().0 * self.columns;
             self.scroll
                 .scroll_to_item_strict(first / grid.columns, ScrollStrategy::Top);
             self.columns = grid.columns;
         }
-        let toolbar = self.toolbar(width, cx);
+
         let notice = self.notice.clone();
         row()
             .relative()
@@ -1026,18 +785,23 @@ impl Render for Gallery {
                     }))
                 },
             )
-            .when(!modal && self.inventory.is_none(), |el| {
-                el.on_action(
-                    cx.listener(|v, _: &Find, w, cx| {
+            .when(
+                !modal && self.inventory.is_none() && !self.in_detail,
+                |el| {
+                    el.on_action(cx.listener(|v, _: &Find, w, cx| {
                         v.search.read(cx).focus_handle(cx).focus(w, cx)
-                    }),
-                )
-                .on_action(cx.listener(|v, _: &SaveNotes, w, cx| v.save(w, cx)))
-                .on_action(cx.listener(|v, _: &ToggleSidebar, _, cx| {
+                    }))
+                    .on_action(cx.listener(|v, _: &TogglePreview, w, cx| v.toggle_preview(w, cx)))
+                },
+            )
+            .when(!modal && self.in_detail, |el| {
+                el.on_action(cx.listener(|v, _: &SaveNotes, w, cx| v.save(w, cx)))
+            })
+            .when(!modal && self.inventory.is_none(), |el| {
+                el.on_action(cx.listener(|v, _: &ToggleSidebar, _, cx| {
                     v.show_sidebar = !v.show_sidebar;
                     cx.notify();
                 }))
-                .on_action(cx.listener(|v, _: &ToggleDetails, w, cx| v.toggle_details(w, cx)))
             })
             .on_action(cx.listener(|v, _: &Quit, _, cx| {
                 if v.can_leave(cx) {
@@ -1056,7 +820,8 @@ impl Render for Gallery {
                         .bg(p.canvas)
                         .flex_1()
                         .h_full()
-                        .child(toolbar)
+                        .when_some(detail, |el, i| el.child(self.detail_header(i, cx)))
+                        .when(detail.is_none(), |el| el.child(self.toolbar(width, cx)))
                         .when_some(notice, |el, text| {
                             el.child(
                                 row()
@@ -1084,10 +849,11 @@ impl Render for Gallery {
                                     ),
                             )
                         })
-                        .when(!self.visible.is_empty(), |el| {
+                        .when_some(detail, |el, i| el.child(self.detail_page(i, width, cx)))
+                        .when(detail.is_none() && !self.visible.is_empty(), |el| {
                             el.child(div().flex_1().min_h_0().child(self.grid(grid, cx)))
                         })
-                        .when(self.visible.is_empty(), |el| {
+                        .when(detail.is_none() && self.visible.is_empty(), |el| {
                             el.child(
                                 stack()
                                     .flex_1()
@@ -1105,7 +871,7 @@ impl Render for Gallery {
                         }),
                 )
             })
-            .when_some(detail, |el, i| el.child(self.inspector(i, cx)))
+            .when_some(preview, |el, i| el.child(self.inspector(i, cx)))
             .when(modal, |e| e.child(self.overlay(cx)))
     }
 }

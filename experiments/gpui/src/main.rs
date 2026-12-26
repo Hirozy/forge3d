@@ -11,6 +11,7 @@ mod library;
 #[path = "../../../crates/desktop/src/mcp.rs"]
 mod mcp;
 mod model_ops;
+mod model_page;
 mod player;
 mod preview;
 mod setup;
@@ -55,7 +56,8 @@ struct Gallery {
     scroll: UniformListScrollHandle,
     columns: usize,
     show_sidebar: bool,
-    show_details: bool,
+    show_preview: bool,
+    in_detail: bool,
     expanded: bool,
     theme: Option<ThemeMode>,
     selected: Option<usize>,
@@ -117,7 +119,8 @@ impl Gallery {
             scroll: UniformListScrollHandle::new(),
             columns: 0,
             show_sidebar: true,
-            show_details: true,
+            show_preview: true,
+            in_detail: false,
             expanded: false,
             theme: None,
             selected: None,
@@ -179,8 +182,11 @@ impl Gallery {
         );
     }
 
-    fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_details {
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_detail {
+            return;
+        }
+        if self.show_preview {
             if !self.can_leave(cx) {
                 return;
             }
@@ -188,12 +194,13 @@ impl Gallery {
                 self.select(self.selected, None, window, cx);
             }
         }
-        self.show_details = !self.show_details;
+        self.show_preview = !self.show_preview;
         cx.notify();
     }
 
     fn navigate(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.inventory.is_some()
+        if self.in_detail
+            || self.inventory.is_some()
             || self.modal_open()
             || !self.focus.is_focused(window)
             || event.keystroke.modifiers != Modifiers::default()
@@ -204,6 +211,11 @@ impl Gallery {
             return;
         };
         let next = match event.keystroke.key.as_str() {
+            "enter" => {
+                self.open_detail(window, cx);
+                cx.stop_propagation();
+                return;
+            }
             "left" => current.saturating_sub(1),
             "right" => current + 1,
             "up" => current.saturating_sub(self.columns),
@@ -297,7 +309,7 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_details = true;
+        self.show_preview = true;
         self.focus.focus(window, cx);
         self.scan_library(
             false,
@@ -372,6 +384,11 @@ impl Gallery {
                             };
                             library.models[i].files.iter().position(|f| f.path == path)
                         });
+                        if !selection
+                            .is_some_and(|i| prior.is_some_and(|m| m.dir == library.models[i].dir))
+                        {
+                            view.in_detail = false;
+                        }
                         view.library = library;
                         view.visible = library::matches(
                             &view.library,
@@ -388,6 +405,9 @@ impl Gallery {
                         let selected = selection
                             .filter(|i| view.visible.contains(i))
                             .or_else(|| view.visible.first().copied());
+                        if selection != selected {
+                            view.in_detail = false;
+                        }
                         let file = file.filter(|_| selection == selected);
                         if let Some(warning) = view.library.warnings.first() {
                             view.notice = Some(
@@ -434,6 +454,7 @@ impl Gallery {
             && !self.dirty(cx)
             && !self.selected.is_some_and(|i| self.visible.contains(&i))
         {
+            self.in_detail = false;
             self.select(self.visible.first().copied(), None, window, cx);
         }
         cx.notify();
@@ -446,6 +467,9 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if selected.is_none() {
+            self.in_detail = false;
+        }
         self.selected = selected;
         self.file = file;
         self.slide = 0;
@@ -474,7 +498,13 @@ impl Gallery {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.saving || !self.library.indexed || !self.dirty(cx) {
+        if !self.in_detail
+            || self.modal_open()
+            || self.busy
+            || self.saving
+            || !self.library.indexed
+            || !self.dirty(cx)
+        {
             return;
         }
         let (Some(index), Some(draft)) = (self.selected, self.draft.clone()) else {
@@ -516,7 +546,7 @@ impl Gallery {
 
 gpui_kit::actions!(
     forge3d,
-    [Quit, Find, SaveNotes, ToggleSidebar, ToggleDetails]
+    [Quit, Find, SaveNotes, ToggleSidebar, TogglePreview]
 );
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -550,7 +580,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 KeyBinding::new("cmd-f", Find, None),
                 KeyBinding::new("cmd-s", SaveNotes, None),
                 KeyBinding::new("cmd-b", ToggleSidebar, None),
-                KeyBinding::new("cmd-i", ToggleDetails, None),
+                KeyBinding::new("cmd-i", TogglePreview, None),
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-w", Quit, None),
             ]);
@@ -559,7 +589,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 KeyBinding::new("ctrl-f", Find, None),
                 KeyBinding::new("ctrl-s", SaveNotes, None),
                 KeyBinding::new("ctrl-b", ToggleSidebar, None),
-                KeyBinding::new("ctrl-i", ToggleDetails, None),
+                KeyBinding::new("ctrl-i", TogglePreview, None),
             ]);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

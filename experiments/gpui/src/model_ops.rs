@@ -1,4 +1,4 @@
-//! Inspector operations. Each confirmation owns the snapshot the user saw.
+//! Model detail operations. Each confirmation owns the snapshot the user saw.
 mod task;
 
 use super::*;
@@ -78,7 +78,7 @@ fn reveal_label(zh: bool) -> &'static str {
 
 impl Gallery {
     fn ready_to_edit(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.busy || !self.can_leave(cx) {
+        if !self.in_detail || self.busy || !self.can_leave(cx) {
             return false;
         }
         let Some(i) = self.selected else { return false };
@@ -226,7 +226,7 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) {
         let Some(i) = self.selected else { return };
-        if self.busy || self.saving {
+        if !self.in_detail || self.busy || self.saving {
             return;
         }
         let m = &self.library.models[i];
@@ -301,6 +301,7 @@ impl Gallery {
                         if view.visible.contains(&i) {
                             view.select(Some(i), file, window, cx);
                         } else {
+                            view.in_detail = false;
                             view.select(view.visible.first().copied(), None, window, cx);
                         }
                     }
@@ -321,31 +322,29 @@ impl Gallery {
             .filter(|url| matches!(url.scheme(), "https" | "http") && url.has_host());
         row()
             .child(
-                p.tool(
-                    "edit-model",
-                    "pencil",
-                    self.t("编辑模型信息", "Edit details"),
-                    false,
-                )
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    v.open_model_dialog(
-                        i,
-                        |m, w, cx| {
-                            let fields = [
-                                m.name.clone(),
-                                m.author.clone(),
-                                m.category.clone(),
-                                m.tags.join(", "),
-                                m.url.clone(),
-                            ];
-                            Form::Edit(fields.map(|value| {
-                                cx.new(|cx| InputState::new(w, cx).default_value(value))
-                            }))
-                        },
-                        w,
-                        cx,
-                    );
-                })),
+                p.button("edit-model")
+                    .mr_2()
+                    .child(icon("pencil", 15.))
+                    .child(self.t("编辑信息", "Edit details"))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.open_model_dialog(
+                            i,
+                            |m, w, cx| {
+                                let fields = [
+                                    m.name.clone(),
+                                    m.author.clone(),
+                                    m.category.clone(),
+                                    m.tags.join(", "),
+                                    m.url.clone(),
+                                ];
+                                Form::Edit(fields.map(|value| {
+                                    cx.new(|cx| InputState::new(w, cx).default_value(value))
+                                }))
+                            },
+                            w,
+                            cx,
+                        );
+                    })),
             )
             .child(
                 p.tool(
@@ -467,7 +466,7 @@ impl Gallery {
             .when(working, |el| {
                 let target = f.path.clone();
                 el.child(
-                    p.tool("trash-file", "trash-2", trash_label(self.zh), false)
+                    p.tool("trash-file", "trash", trash_label(self.zh), false)
                         .text_color(rgb(0xd45852))
                         .on_click(cx.listener(move |v, _, w, cx| {
                             if let Some(current) = v.file

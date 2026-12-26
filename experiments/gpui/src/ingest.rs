@@ -165,6 +165,7 @@ impl Gallery {
             return;
         }
         let target = selected
+            .filter(|&i| self.in_detail && self.selected == Some(i))
             .and_then(|i| self.library.models.get(i))
             .filter(|m| !m.read_only)
             .cloned();
@@ -176,7 +177,10 @@ impl Gallery {
                         "Build an index before adding files.",
                     )
                 } else {
-                    self.t("请先选择可编辑的模型。", "Select an editable model first.")
+                    self.t(
+                        "请先打开可编辑模型的详情。",
+                        "Open the details of an editable model first.",
+                    )
                 }
                 .into(),
             );
@@ -214,11 +218,22 @@ impl Gallery {
         if self.saving || self.busy || paths.is_empty() {
             return;
         }
+        let is_3mf = |p: &PathBuf| p.extension().is_some_and(|s| s.eq_ignore_ascii_case("3mf"));
+        if !self.in_detail && !paths.iter().all(is_3mf) {
+            let message = self.t(
+                "请先打开模型详情，再拖入图片等附件。",
+                "Open model details before dropping images or other attachments.",
+            );
+            if let Some(d) = &mut self.import_dialog {
+                d.error = Some(message.into());
+            } else {
+                self.notice = Some(message.into());
+            }
+            cx.notify();
+            return;
+        }
         if self.import_dialog.is_none() {
-            let mode = if paths
-                .iter()
-                .any(|p| p.extension().is_some_and(|s| s.eq_ignore_ascii_case("3mf")))
-            {
+            let mode = if paths.iter().any(is_3mf) {
                 Mode::New
             } else {
                 Mode::Assets
@@ -342,7 +357,7 @@ impl Gallery {
         let Some(d) = self.import_dialog.as_mut() else {
             return;
         };
-        if d.queue.is_empty() {
+        if d.queue.is_empty() || (d.mode != Mode::New && !self.in_detail) {
             return;
         }
         self.saving = true;
@@ -633,7 +648,7 @@ impl Gallery {
                     .font_weight(FontWeight::BOLD)
                     .child(title),
             );
-        if d.mode != Mode::Assets && d.target.is_some() && d.added == 0 {
+        if self.in_detail && d.mode != Mode::Assets && d.target.is_some() && d.added == 0 {
             let mut modes = row().gap_2();
             for (id, mode, label) in [
                 ("new-model", Mode::New, self.t("新建模型", "New model")),
@@ -649,8 +664,10 @@ impl Gallery {
                         .when(mode == d.mode, |e| e.bg(p.tint).text_color(p.accent))
                         .child(label)
                         .on_click(cx.listener(move |v, _, _, cx| {
-                            if !v.saving
+                            if v.in_detail
+                                && !v.saving
                                 && let Some(d) = &mut v.import_dialog
+                                && d.target.is_some()
                             {
                                 d.mode = mode;
                                 d.error = None;
