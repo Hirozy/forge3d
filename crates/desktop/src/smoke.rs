@@ -23,6 +23,23 @@ pub fn check_root(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
 const NOTE: &str = "外壁加厚\n测试";
 
+fn check_video_orientation(image: &RenderImage) {
+    // Only smoke.py adds the white top and black bottom markers. Fixtures
+    // generated with a custom --video have arbitrary content.
+    if env::var_os("FORGE3D_SMOKE_VIDEO_MARKERS").is_none() {
+        return;
+    }
+    let size = image.size(0);
+    let (w, h) = (size.width.0 as usize, size.height.0 as usize);
+    let pixels = image.as_bytes(0).unwrap();
+    let center = |y: usize| pixels[4 * (y * w + w / 2)];
+    let (top, bottom) = (center(h / 20), center(h * 19 / 20));
+    assert!(
+        top > 200 && bottom < 55,
+        "video orientation: top={top}, bottom={bottom}"
+    );
+}
+
 #[cfg(feature = "visual")]
 fn snapshot(root: &Path, window: &Window, mode: &str) {
     let pixels = window.render_to_image().expect("render the gallery");
@@ -311,6 +328,7 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                             if stage == 16 && p.position < 0.08 {
                                 return false;
                             }
+                            check_video_orientation(frame);
                             if stage == 17 {
                                 assert!((p.position / p.duration - 0.74).abs() < 0.01);
                                 println!("PASS native H.264 playback and seek");
@@ -379,9 +397,10 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                         }
                         22 => {
                             assert!(v.in_detail);
-                            if !v.cache.loaded_video_poster(&m.dir, &m.files[video].path) {
+                            let Some(poster) = v.cache.video_poster(&m.dir, &m.files[video].path) else {
                                 return false;
-                            }
+                            };
+                            check_video_orientation(poster);
                             #[cfg(feature = "visual")]
                             {
                                 if !v.cache.ready() {
@@ -543,7 +562,7 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                         }
                         37 => {
                             let model = &lib.models[v.selected.unwrap()];
-                            if !v.cache.loaded_video_poster(&model.dir, "assets/Print-01.mp4") {
+                            if v.cache.video_poster(&model.dir, "assets/Print-01.mp4").is_none() {
                                 return false;
                             }
                             #[cfg(feature = "visual")]
@@ -558,7 +577,7 @@ pub fn start(window: &Window, cx: &mut Context<Gallery>) {
                         38 => {
                             assert!(v.video_offset > 0, "next page of videos");
                             let model = &lib.models[v.selected.unwrap()];
-                            if !v.cache.loaded_video_poster(&model.dir, "assets/Print-07.mp4") {
+                            if v.cache.video_poster(&model.dir, "assets/Print-07.mp4").is_none() {
                                 return false;
                             }
                             #[cfg(feature = "visual")]

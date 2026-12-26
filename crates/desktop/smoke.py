@@ -23,10 +23,12 @@ def main():
         env["PYTHONIOENCODING"] = "utf-8"
         clip = home / "print.mp4"
         video = (
-            "ffmpeg -v error -nostdin -f lavfi -i testsrc2=size=640x360:rate=25 "
+            "ffmpeg -v error -nostdin -f lavfi -i testsrc2=size=640x360:rate=25,"
+            "drawbox=288:0:64:36:white:t=fill,drawbox=288:324:64:36:black:t=fill "
             "-f lavfi -i anullsrc=r=44100:cl=stereo -t 4 -c:a aac -c:v libx264 -preset ultrafast -g 25 -pix_fmt yuv420p"
         ).split()
         subprocess.run([*video, clip], env=env, check=True, timeout=30)
+        env["FORGE3D_SMOKE_VIDEO_MARKERS"] = "1"
         output = subprocess.check_output(
             [sys.executable, Path(__file__).with_name("fixtures.py"), "--video", clip],
             env=env,

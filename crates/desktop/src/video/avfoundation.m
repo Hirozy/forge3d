@@ -73,7 +73,11 @@ void *forge_movie_open(int fd, int64_t length, int container, double *duration, 
         *duration = CMTimeGetSeconds(asset.duration);
         if (!video || !asset.playable || !isfinite(*duration) || *duration <= 0) return NULL;
         *audio = [asset tracksWithMediaType:AVMediaTypeAudio].count > 0;
-        movie.transform = video.preferredTransform;
+        // Track coordinates run downwards, Core Image coordinates upwards.
+        // Convert both sides of the track matrix (flip Y, transform, flip Y).
+        // Rendering from the transformed extent below accounts for the origin.
+        CGAffineTransform t = video.preferredTransform;
+        movie.transform = CGAffineTransformMake(t.a, -t.b, -t.c, t.d, t.tx, -t.ty);
         AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
         movie.output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{
             (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)
@@ -109,9 +113,6 @@ bool forge_movie_tick(void *ptr, int playing, bool muted, double seek, double *p
         if (!buffer) return true;
         CIImage *src = [CIImage imageWithCVPixelBuffer:buffer];
         CVPixelBufferRelease(buffer);
-        // Track transforms are in top-left coordinates. Flip the raw rows
-        // before applying one so the bytes handed back to GPUI are top-down.
-        src = [src imageByApplyingTransform:CGAffineTransformMakeScale(1, -1)];
         src = [src imageByApplyingTransform:movie.transform];
         CGSize size = src.extent.size;
         if (!isfinite(size.width) || !isfinite(size.height) || size.width < 1 || size.height < 1)

@@ -226,10 +226,12 @@ impl Cache {
         self.pending.is_empty()
     }
 
-    pub fn loaded_video_poster(&self, dir: &str, path: &str) -> bool {
-        self.entries.iter().any(|(key, preview)| {
-            key.dir == dir && key.path == path && key.src == Source::VIDEO && preview.is_some()
-        })
+    pub fn video_poster(&self, dir: &str, path: &str) -> Option<&RenderImage> {
+        let (_, preview) = self
+            .entries
+            .iter()
+            .find(|(key, _)| key.dir == dir && key.path == path && key.src == Source::VIDEO)?;
+        Some(&preview.as_ref()?.image)
     }
 
     pub fn loaded_attachment(&self, dir: &str, path: &str, side: u32) -> bool {
